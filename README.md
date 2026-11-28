@@ -138,6 +138,21 @@ sudo ufw allow 9000/udp        # if you use ufw
 Also allow **UDP 9000 inbound** in your VPS provider's web panel
 ("Security group" / "Firewall"). This is the most commonly forgotten step.
 
+**Strict-firewall fallback (recommended):** some networks (office Wi-Fi,
+hotels, some carriers) block unusual UDP ports. The ReVPN client then
+switches to **UDP 443** automatically after 10 s. Most networks leave 443
+open because browsers use it for QUIC. To make the server answer on 443
+too, redirect it to 9000 in the kernel:
+
+```sh
+sudo ufw allow 443/udp
+sudo iptables -t nat -A PREROUTING -p udp --dport 443 -j REDIRECT --to-ports 9000
+```
+
+Also open **UDP 443** in the provider panel. To keep the rule after a
+reboot, put the same line in the `*nat` section of `/etc/ufw/before.rules`
+(as `-A PREROUTING ...`), or install `iptables-persistent`.
+
 ### 2.5 Start the server (test run)
 
 ```sh
@@ -167,7 +182,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=$PWD/build/ReVPN-engine --mode server --port 9000
+ExecStart=$PWD/build/ReVPN-engine --mode server --bind 0.0.0.0:9000
 Restart=always
 RestartSec=3
 
@@ -450,7 +465,8 @@ link is **p2p** or **relay**.
 | Dashboard won't load | `adb shell /data/local/tmp/busybox ps w \| grep httpd`. If missing, rerun `./install.sh --no-root` |
 | `open /dev/tun: Permission denied` | Engine not running as root. See Step 5 |
 | Status stays STOPPED / "server unreachable" | Check that UDP 9000 is open on the VPS **and** in the provider panel (Step 2.4) |
-| Peers show **relay**, never p2p | Normal behind strict carrier CGNAT. It works, just via the server |
+| Peers show **relay**, never p2p | Normal behind strict carrier CGNAT. It works, just via the server. A log line `One-way direct` means half the traffic still goes direct |
+| Log says `Server silent on UDP 9000 -> trying UDP 443` | The network blocks port 9000. Add the 443 redirect on the server (Step 2.4) |
 | Modem reboots or the engine gets killed | Low RAM. Keep Workers = 1 and MTU = 1380 |
 
 ---
