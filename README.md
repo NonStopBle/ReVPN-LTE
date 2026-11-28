@@ -1,609 +1,508 @@
-# ReVPN on a 4G LTE Modem (Qualcomm MSM8916 / HiMI UFI)
+<p align="center">
+  <img src="docs/images/4g_lte.png" alt="4G LTE USB modem" width="520">
+</p>
 
-Running [ReVPN](https://github.com/NonStopBle/ReVPN) directly on a cheap 4G LTE
-USB modem/dongle, with a custom web page to manage it, built and tuned for the
-dongle's very small memory / storage / CPU budget.
+<h1 align="center">ReVPN-LTE</h1>
 
-> **Status / honesty note.** This is a build-and-tune guide for a constrained
-> embedded target, not a one-click install. Two hard prerequisites are called
-> out up front ([§2](#2-prerequisites--the-two-blockers)) because without them
-> nothing runs: the dongle has **no compiler** (so ReVPN must be cross-compiled
-> on your PC) and ships **no root** (so it cannot open the TUN device as-is).
-> The root blocker is **solved on this unit** by an EDL `ro.secure=0` boot patch
-> — the full, verified procedure is [§2.1](#21-root-on-the-dongle-required-to-open-tun).
-> Everything else assumes those are solved.
+<p align="center">
+  Turn a cheap <b>4G LTE USB modem</b> (Qualcomm MSM8916 "UZ801 / HiMI UFI") into a
+  <b>ReVPN</b> mesh-VPN node, with its own web dashboard on the modem.
+</p>
 
----
-
-## 1. The target device
-
-Values below are read from the actual dongle over `adb shell`.
-
-| Property        | Value                                                        |
-|-----------------|--------------------------------------------------------------|
-| SoC             | Qualcomm MSM8916, 4× ARM Cortex-A53                          |
-| CPU arch        | `armv7l` (32-bit userspace) → cross-target `armhf`          |
-| Kernel          | Linux **3.10.28** SMP PREEMPT (vendor "HiMI" build)          |
-| OS              | Android 4.4.4 userspace (`/system/bin/sh`), **non-root** shell (uid 2000) |
-| RAM             | **393 MB total**, ~13 MB free + ~229 MB buff/cache, 192 MB zram swap |
-| Storage         | `/data` 1.5 GB (writable), `/system` 775 MB (read-only)      |
-| TUN device      | `/dev/tun` present (`crw-rw---- system:1016`) — **not world-openable** |
-| IP forwarding   | `net.ipv4.ip_forward = 1` already on                         |
-| Firewall        | `/system/bin/iptables` present                               |
-| WireGuard       | **No** kernel module (`wlan.ko` only) — irrelevant, ReVPN is userspace/TUN |
-| AF_XDP          | **Unavailable** — needs kernel ≥ 5.1, this is 3.10            |
-| Web UI (stock)  | `/system/bin/himiwebserver` (root) on port 80, HTML baked into the binary |
-| ADB serial      | reachable from PC; dongle NATs clients behind `192.168.100.1` |
-
-**Consequences for ReVPN:**
-
-- Build **MinSizeRel / `-Os`**, strip, and prefer static C++ runtime — storage
-  and RAM are the binding constraints, not raw CPU.
-- **Never** build with `--xdp` (kernel too old) — use the standard datapath.
-- Run with **`--workers 1`** — 4 cores exist but free RAM does not; extra worker
-  threads cost memory for little gain on a ~LTE-rate link.
-- The modem's own uplink is the real bottleneck, so a lean single-threaded
-  copy loop is plenty.
+<p align="center">
+  <b>Supported model: UZ801-LTE-USB-MODEM</b> (Qualcomm MSM8916, incl. HiMI / UFI firmware variants)<br>
+  <i>Creative by <b>Rezier Labs</b></i>
+</p>
 
 ---
 
-## 2. Prerequisites — the two blockers
+## What is this?
 
-### 2.1 Root on the dongle (required to open TUN)
+[ReVPN](https://github.com/NonStopBle/ReVPN) is a TUN-based mesh VPN. It uses
+**UDP hole punching**, so devices connect straight to each other when they can,
+and fall back to relaying through a server when they can't.
 
-ReVPN needs to create a TUN interface. On this device `/dev/tun` is owned by
-`system` with mode `0660`, and the adb shell runs as uid 2000, which is **not**
-in that group — so a non-root ReVPN will fail at interface creation. Software
-root is not available here:
+<p align="center">
+  <img src="docs/images/revpn-overview.png" alt="ReVPN overview" width="720">
+</p>
 
-- `adb root` → refused (adbd stripped of root on this build)
-- `setprop service.adb.root 1` → no effect
-- no `su` / Magisk present
+This repo runs ReVPN **on the modem itself**. Any phone or laptop on the
+modem's Wi-Fi can then reach your other ReVPN machines (home PC, VPS, Raspberry
+Pi...) over the 4G link, from anywhere. You don't need a public IP or port
+forwarding on the SIM side.
 
-> **Firmware note.** This hardware is the MSM8916 "UZ801" family, but there are
-> several firmware variants. Some (the classic UZ801, documented at
-> [theXappy/UZ801-LTE-USB-MODEM](https://github.com/theXappy/UZ801-LTE-USB-MODEM))
-> **ship rooted** — `adb shell` is already uid 0, or UART gives a working
-> `su root`. **This particular unit does not**: it runs a locked "HiMI/UFI"
-> build (web UI is `himiwebserver` with `/himiapi/json`, not the UZ801
-> `POST /ajax {"funcNo":2001}` API), `adb shell` is uid 2000, and there is no
-> `su`. So on this unit, root must be flashed in.
+<p align="center">
+  <img src="docs/images/revpn-communication.png" alt="ReVPN communication" width="720">
+</p>
 
-The path is **flashing a minimally-patched stock `boot.img` over Qualcomm
-EDL** — specifically, flipping `ro.secure=1` → `ro.secure=0` in the boot
-ramdisk's `default.prop`. On this KitKat build that one change makes `adbd`
-start as **uid 0** at boot, which is all we need: a root adb shell can open
-`/dev/tun`. This is smaller and far safer than Magisk here (see the box below)
-and is **reversible** by reflashing the original `boot` partition.
-
-> **Why not Magisk?** Magisk ≥ v26 requires Android 6.0+; this dongle is
-> **Android 4.4.4 / kernel 3.10**. Magisk's `magiskinit` and its two-stage /
-> overlay boot machinery assume a far newer system and would very likely fail
-> to boot — a brick risk for no benefit, since we need no Magisk modules, only
-> an openable TUN. The `ro.secure=0` ramdisk edit achieves the goal with a
-> near-zero-risk change to a single partition.
-
-> **Why not TWRP + SuperSU** (the [AlienWolfX](https://github.com/AlienWolfX/UZ801-USB-MODEM)
-> method)? That targets the classic UZ801 v3.2 and starts with
-> `fastboot boot twrp-...img`. On this HiMI unit fastboot is gutted
-> (`fastboot getvar all` returns empty; `fastboot oem edl` → "unknown
-> command"), so `fastboot boot` of an unflashed image will not work. EDL is the
-> only usable door on this unit.
-
-#### Scripted path (two `.sh` wrappers)
-
-The whole procedure below is wrapped in two scripts in the repo root, so you
-don't have to paste the steps by hand. The manual steps that follow remain the
-reference — the scripts just run exactly them, with sanity checks.
-
-```sh
-# 1. Back up every partition + extract the stock boot image (read-only; never
-#    writes flash). Device must be in EDL (05c6:9008) first: adb reboot edl
-./get_firmware.sh [BACKUP_DIR]          # default ./firmware-backup-<date>
-
-# 2. Patch ro.secure=1 -> 0 and rebuild boot (python3/cpio/gzip only). Build is
-#    non-destructive; flashing is OPT-IN behind --flash.
-BK=<BACKUP_DIR> ./patch_firmware.sh             # build boot-patched.img only
-BK=<BACKUP_DIR> ./patch_firmware.sh --flash     # build + flash + verify + reset + check root
-BK=<BACKUP_DIR> ./patch_firmware.sh revert      # restore the stock boot.bin
 ```
-
-Both honor `EDL=/path/to/edl` (default `~/tools/edlenv/bin/edl` or `edl` on
-`PATH`). `get_firmware.sh` records `SHA256SUMS.critical` for the non-regenerable
-partitions and warns on a too-small backup disk; `patch_firmware.sh` re-reads
-the rebuilt ramdisk to confirm `ro.secure=0` survived *before* it will flash,
-verifies the readback after writing, and refuses to proceed on any mismatch.
-The rebuilt image's kernel and DTB are byte-identical to stock and the ramdisk
-differs only in `ro.secure` (plus build-time cpio mtimes / gzip framing, which
-don't affect boot — `aboot` on this `user_debug=31` build verifies no boot
-signature). If a flash ever leaves the dongle non-booting, re-enter EDL and run
-the `revert` form — EDL sits below `aboot`, so it can't lock you out.
-
-#### Step 0 — Enter EDL and take a full backup *first*
-
-Two ways into EDL on this hardware:
-
-- `adb reboot edl` (this unit honors it), **or**
-- **hardware:** short `GND` + `D+` on the USB connector (confirmed on UZ801 v3.2
-  boards). The device then enumerates as `05c6:9008` (Qualcomm HS-USB QDLoader).
-
-There is also a **UART console** for recovery — the pin row on the side *without*
-the SIM slot, 115200 8N1, no flow control. Useful if a flash leaves it
-non-booting.
-
-Confirm EDL, then dump every partition (especially `modem`, `fsg`,
-`modemst1/2`, `persist`, `sec` — they hold the IMEI and radio calibration).
-`edl` is bkerler's tool ([github.com/bkerler/edl](https://github.com/bkerler/edl)):
-
-```sh
-lsusb | grep 05c6:9008                       # Qualcomm QDLoader — you are in EDL
-BK=/path/to/backup-dir                        # on a disk with ≥ 4 GB free
-sudo edl rl "$BK" --memory=emmc --genxml      # dumps all partitions + rawprogram0.xml
-# record hashes of the irreplaceable ones:
-( cd "$BK" && sha256sum modem.bin modemst1.bin modemst2.bin fsg.bin fsc.bin \
-    persist.bin sec.bin > SHA256SUMS.critical )
-```
-
-Keep a **second copy of this backup off the laptop.** `modem`/`fsg`/`modemst*`
-cannot be regenerated; they are your IMEI and RF calibration.
-
-#### Step 1 — Extract the stock boot image from the backup
-
-The dump writes the `boot` partition as `boot.bin` (a standard Android boot
-image: 2048-byte pages, kernel + gzip ramdisk + appended device-tree blob).
-
-```sh
-cp "$BK/boot.bin" boot.img
-```
-
-#### Step 2 — Unpack the ramdisk, patch `ro.secure`, repack
-
-Done entirely with system tools (`cpio`, `gzip`, `python3`) — no third-party
-binary is executed. The kernel and the appended DTB are copied **byte-for-byte**;
-only `default.prop` inside the ramdisk changes.
-
-```sh
-# 2a. split header / kernel / ramdisk / dtb using the boot header fields
-python3 - <<'PY'
-import struct
-d=open('boot.img','rb').read()
-k,ka,r,ra,s,sa,t,p,dt=struct.unpack('<9I',d[8:44])   # sizes + page size p
-pg=lambda n:(n+p-1)//p*p
-ko=p; ro=ko+pg(k); so=ro+pg(r); dto=so+pg(s)
-open('kernel','wb').write(d[ko:ko+k])
-open('ramdisk.gz','wb').write(d[ro:ro+r])
-if dt: open('dt.img','wb').write(d[dto:dto+dt])
-print('page',p,'kernel',k,'ramdisk',r,'dt',dt)
-PY
-
-# 2b. unpack ramdisk, flip the flag (keep ro.debuggable=1), repack
-mkdir rd && (cd rd && zcat ../ramdisk.gz | cpio -idm)
-sed -i 's/^ro.secure=1/ro.secure=0/' rd/default.prop
-grep -E 'ro.secure|ro.debuggable' rd/default.prop        # expect ro.secure=0
-( cd rd && find . | sort | cpio -o -H newc --owner=0:0 ) | gzip -9 > ramdisk-new.gz
-
-# 2c. rebuild the boot image: keep the original header page, patch only the
-#     ramdisk size, and recompute the mkbootimg SHA1 id over the sections.
-python3 - <<'PY'
-import struct, hashlib
-orig=open('boot.img','rb').read(); hdr=bytearray(orig[:2048])
-p=struct.unpack('<I',hdr[36:40])[0]; dt=struct.unpack('<I',hdr[40:44])[0]
-pg=lambda n:(n+p-1)//p*p
-kernel=open('kernel','rb').read()
-ramdisk=open('ramdisk-new.gz','rb').read()
-dtb=open('dt.img','rb').read() if dt else b''
-struct.pack_into('<I',hdr,16,len(ramdisk))               # ramdisk_size field
-sha=hashlib.sha1()
-for blob,size in [(kernel,len(kernel)),(ramdisk,len(ramdisk)),(b'',0)]:
-    sha.update(blob); sha.update(struct.pack('<I',size))
-if dt: sha.update(dtb); sha.update(struct.pack('<I',len(dtb)))
-hdr[576:608]=sha.digest()+b'\x00'*(32-sha.digest_size)
-out=bytearray(hdr)+b'\x00'*(pg(len(hdr))-len(hdr))
-for blob in (kernel,ramdisk,b'',dtb):
-    out+=blob+b'\x00'*(pg(len(blob))-len(blob))
-open('boot-patched.img','wb').write(out)
-print('wrote boot-patched.img',len(out),'bytes; sha1',sha.hexdigest())
-PY
-```
-
-Sanity-check that the change survived the round-trip by re-reading
-`default.prop` out of `boot-patched.img`'s ramdisk region — it must show
-`ro.secure=0`.
-
-#### Step 3 — Flash the patched `boot` partition over EDL
-
-The `boot` partition is label `boot` on LUN 0 (physical partition 0). With the
-device in EDL (`05c6:9008`):
-
-```sh
-sudo edl w boot boot-patched.img --memory=emmc      # write
-sudo edl r boot boot-readback.bin --memory=emmc     # read back
-cmp -n $(stat -c%s boot-patched.img) boot-patched.img boot-readback.bin \
-  && echo "VERIFY OK"                                # bytes we wrote match
-```
-
-**Do not reboot on a failed verify** — reflash, or restore stock (below).
-
-#### Step 4 — Reset and confirm root
-
-```sh
-sudo edl reset          # or power-cycle the dongle
-adb wait-for-device
-adb shell id            # expect: uid=0(root) gid=0(root)
-```
-
-On this build `adbd` comes up as root automatically (no `adb root` needed),
-because it reads `ro.secure=0` at boot. Verify TUN is now reachable:
-
-```sh
-adb shell getprop ro.secure            # 0
-adb shell ls -l /dev/tun               # crw-rw---- system vpn 10, 200
-adb shell cat /proc/sys/net/ipv4/ip_forward   # 1
-```
-
-> **TUN node path.** This kernel exposes the clone device at **`/dev/tun`**
-> (char 10,200), and there is **no `/dev/net/tun`** — the path ReVPN and most
-> TUN programs open by default. You *cannot* just create it on this unit: the
-> stripped toolbox has **no `mknod` and no working `ln -s`** (`ln` returns
-> `link failed`), and `/dev` is a plain `tmpfs`. The robust fix is therefore a
-> one-line **source fallback** (included in `revpn-lowmem.patch`, see
-> [§3.4](#34-what-revpn_lowmem-changes)): try `/dev/net/tun`, then fall back to
-> `/dev/tun`. No runtime node creation is needed. As root, opening `/dev/tun`
-> succeeds despite its `system:vpn 0660` perms.
-
-#### Reverting to stock boot
-
-If the patched boot ever misbehaves, re-enter EDL and restore the original
-(or just run `BK=<BACKUP_DIR> ./patch_firmware.sh revert`, which does exactly
-this with a readback check):
-
-```sh
-sudo edl w boot "$BK/boot.bin" --memory=emmc
-sudo edl r boot boot-revert-readback.bin --memory=emmc
-cmp "$BK/boot.bin" boot-revert-readback.bin && echo "REVERT OK"
-sudo edl reset
-```
-
-EDL writes below the `aboot` bootloader, so **a bad `boot` image can never lock
-you out of EDL** — recovery is always available. (This also means the method
-only yields root if `aboot` is *not* enforcing boot-image signature
-verification; on this `user_debug=31` build it is not, which is why the patched
-image boots.)
-
-### 2.2 A cross-compiler on your PC (the dongle has none)
-
-```sh
-# Debian/Ubuntu host
-sudo apt install g++-arm-linux-gnueabihf cmake git
-```
-
-You will build `ReVPN-engine` for `armhf` on the PC and `adb push` it to the
-dongle. The device cannot compile anything itself.
-
-### 2.3 busybox on the dongle (already staged)
-
-The management page and helper scripts assume busybox at
-`/data/local/tmp/busybox` (a static `armhf` build), with applet symlinks in the
-same directory. If not already present:
-
-```sh
-adb push busybox /data/local/tmp/busybox
-adb shell 'cd /data/local/tmp && chmod 755 busybox && \
-  for c in $(./busybox --list); do [ "$c" = busybox ] || ./busybox ln -sf busybox "$c"; done'
+ [Laptop / phone] ──Wi-Fi──► [LTE modem + ReVPN] ──4G──► Internet ──► [ReVPN server (VPS)]
+                                                                   ▲
+                                          [Home PC + ReVPN] ───────┘   (P2P when possible)
 ```
 
 ---
 
-## 3. Cross-compiling ReVPN for the dongle (size-optimized)
+## Quick start (TL;DR)
 
-### 3.1 Toolchain file
-
-`toolchain-armhf.cmake`:
-
-```cmake
-set(CMAKE_SYSTEM_NAME Linux)
-set(CMAKE_SYSTEM_PROCESSOR arm)
-set(CMAKE_C_COMPILER   arm-linux-gnueabihf-gcc)
-set(CMAKE_CXX_COMPILER arm-linux-gnueabihf-g++)
-# MUST link fully static: the dongle runs Android/Bionic, not glibc, so a
-# dynamic glibc binary can't find its loader (/lib/ld-linux-armhf.so.3).
-set(CMAKE_EXE_LINKER_FLAGS_INIT "-static -static-libstdc++ -static-libgcc")
-set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
-set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
-set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+```sh
+git clone https://github.com/NonStopBle/ReVPN-LTE
+cd ReVPN-LTE
+./install.sh          # plug the modem in when it asks; follow the prompts
 ```
 
-> **Fully static is mandatory, not optional.** A `-static-libstdc++`-only
-> binary still links glibc dynamically and will fail on the dongle with a
-> missing-loader error at exec. Confirm the result with
-> `file ReVPN-engine` → *"statically linked"* and
-> `arm-linux-gnueabihf-readelf -l ReVPN-engine | grep INTERP` → *no output*.
-> If you pass `CMAKE_EXE_LINKER_FLAGS` on the command line it **overrides**
-> this `_INIT`, so repeat `-static -no-pie` there (see §3.2).
+Then open **http://192.168.100.1:8080** (login `admin` / `admin`).
 
-### 3.2 Build
+The rest of this page explains each step in detail, in case you want to know
+what is happening or something goes wrong.
 
-ReVPN's upstream `build.sh` targets the host. For the dongle, invoke CMake
-directly with the toolchain + a size build, and pass **`-DREVPN_LOWMEM`** (see
-[§3.4](#34-what-revpn_lowmem-changes)) so the engine's buffers are sized for a
-~400 MB device instead of a workstation:
+---
+
+## Contents
+
+1. [What you need](#step-1--what-you-need)
+2. [Start the ReVPN server](#step-2--start-the-revpn-server-vps-or-home-pc)
+3. [Prepare your PC](#step-3--prepare-your-pc)
+4. [Plug in the modem and check it](#step-4--plug-in-the-modem-and-check-it)
+5. [Root the modem (EDL, D+ to GND)](#step-5--root-the-modem-edl)
+6. [Run install.sh](#step-6--run-installsh)
+7. [Configure ReVPN in the web dashboard](#step-7--configure-revpn-in-the-web-dashboard)
+8. [Connect another computer to the mesh](#step-8--connect-another-computer-to-the-mesh)
+9. [Test that it works](#step-9--test-that-it-works)
+10. [Autostart and updates](#step-10--autostart-and-updates)
+11. [Troubleshooting](#troubleshooting)
+12. [Undo everything (back to stock)](#undo-everything-back-to-stock)
+
+---
+
+## Step 1 — What you need
+
+| Item | Why |
+|---|---|
+| **UZ801-LTE-USB-MODEM** (MSM8916; UZ801 / HiMI UFI firmware, the one in the photo) | The device we turn into a VPN node |
+| A working **SIM card** with data | The modem's internet uplink |
+| A **Linux PC** (Ubuntu / Debian recommended) | Builds ReVPN and flashes the modem. The modem can't compile anything itself |
+| A **USB port** on the PC (a USB extension cable helps) | adb + EDL access |
+| **Tweezers or a short wire** | Only needed if the modem refuses to enter EDL by itself (Step 5) |
+| **A ReVPN server**: a cheap VPS with a public IP, or one home PC with a forwarded UDP port | The meeting point (rendezvous / relay) for your devices. Not needed in decentralized mode |
+| ~4 GB of free disk space | Full backup of the modem's flash |
+
+> ⚠️ **Read before starting:** Step 5 rewrites the modem's `boot` partition.
+> The installer **backs up the whole flash first**, and you can always undo it
+> (see [Undo everything](#undo-everything-back-to-stock)). Even so, only do this
+> on a modem you own.
+
+---
+
+## Step 2 — Start the ReVPN server (VPS or home PC)
+
+The server is the **rendezvous point**. Every node, including the modem,
+registers with it so they can find each other and punch through NAT. If a direct
+path is impossible (for example a carrier CGNAT), it relays the traffic.
+
+The modem sits behind the mobile carrier's NAT, so **it can't be the server**.
+Run the server on a machine with a public IP.
+
+### 2.1 Get a machine with a public IP
+
+Any small Linux VPS works (1 vCPU / 512 MB is plenty). Note its public IP. We
+use `203.0.113.10` in the examples below; replace it with yours.
+
+### 2.2 Install build tools on the server
+
+```sh
+sudo apt update
+sudo apt install -y git cmake g++ make
+```
+
+### 2.3 Download and build ReVPN
 
 ```sh
 git clone https://github.com/NonStopBle/ReVPN
 cd ReVPN
-git apply ../revpn-lowmem.patch     # LOWMEM buffers + /dev/tun fallback
-
-# Note: the toolchain path is resolved relative to the BUILD dir, so pass it
-# absolute. MESHVPN_LTO only engages for Release builds, so for MinSizeRel we
-# add -flto by hand. Because we set CMAKE_EXE_LINKER_FLAGS explicitly, we must
-# re-state -static -no-pie here (it overrides the toolchain's _INIT flags).
-cmake -S engine -B build-armhf \
-  -DCMAKE_TOOLCHAIN_FILE="$PWD/../toolchain-armhf.cmake" \
-  -DCMAKE_BUILD_TYPE=MinSizeRel \
-  -DMESHVPN_XDP=OFF -DMESHVPN_SODIUM=OFF -DMESHVPN_NATIVE=OFF -DMESHVPN_LTO=OFF \
-  -DCMAKE_CXX_FLAGS="-DREVPN_LOWMEM -Os -ffunction-sections -fdata-sections -flto" \
-  -DCMAKE_EXE_LINKER_FLAGS="-static -no-pie -static-libstdc++ -static-libgcc -Wl,--gc-sections -flto"
-cmake --build build-armhf -j"$(nproc)"
-arm-linux-gnueabihf-strip --strip-all build-armhf/ReVPN-engine
-file build-armhf/ReVPN-engine        # must say: statically linked
-ls -lh build-armhf/ReVPN-engine      # ~840 KB stripped (static glibc inside)
+./build.sh
 ```
 
-**Verified on this unit (2026-11-29):** 859 KB stripped static ARMv7 binary;
-runs on the dongle; in client mode with `--workers 1` it idles at **VmRSS
-≈ 440 KB, 1 thread**, and brings up `tun0` (10.13.0.x/16, MTU 1380) via the
-`/dev/tun` fallback. `busybox` was already staged at `/data/local/tmp/busybox`.
+- `git clone` downloads the ReVPN source.
+- `./build.sh` compiles the engine to `build/ReVPN-engine`. It takes about 1–3
+  minutes on a small VPS.
 
-**Crypto choice (size vs security):**
+### 2.4 Open the UDP port in the firewall
 
-- Default (`-DMESHVPN_SODIUM=OFF`) uses an **XOR placeholder** — *not real
-  encryption*. Smallest binary, fine only for a trusted/throwaway link.
-- `-DMESHVPN_SODIUM=ON` gives real ChaCha20-Poly1305 but needs an `armhf`
-  libsodium available to the cross toolchain and adds to the footprint. Prefer
-  this for anything real. See [§6](#6-low-footprint-tuning-cheat-sheet).
-
-### 3.3 Push to the dongle
+ReVPN uses **UDP** only. The default port is `9000`.
 
 ```sh
-adb push build-armhf/ReVPN-engine /data/local/tmp/ReVPN-engine
-adb shell 'chmod 755 /data/local/tmp/ReVPN-engine'
+sudo ufw allow 9000/udp        # if you use ufw
 ```
 
-> The upstream `ReVPN.sh` wrapper (whiptail menu, systemd generation) assumes a
-> full Linux and is **not** used on the dongle. We drive the engine binary
-> directly with flags, wrapped by the small control script in [§5](#5-run-control-script).
+Also allow **UDP 9000 inbound** in your VPS provider's web panel
+("Security group" / "Firewall"). This is the most commonly forgotten step.
 
-### 3.4 What `-DREVPN_LOWMEM` changes
+### 2.5 Start the server (test run)
 
-Stock ReVPN is tuned for workstations/servers and allocates buffers that would
-eat most of this dongle's RAM. `-DREVPN_LOWMEM` is a source patch (applied to
-`engine/meshvpn.cpp` in this project) that shrinks them with no change to the
-wire protocol or features. The flag only takes effect when you build with it;
-without it the engine is byte-for-byte the upstream behavior.
+```sh
+sudo ./ReVPN.sh --server --port 9000
+```
 
-| Knob (meshvpn.cpp)      | Upstream default      | With `REVPN_LOWMEM` | Effect                                        |
-|-------------------------|-----------------------|---------------------|-----------------------------------------------|
-| `SO_RCVBUF` / `SO_SNDBUF` | 64 MB **each way, per worker socket** | 1 MB each | Requests ~2 MB instead of ~128 MB of kernel socket memory |
-| `BATCH` (recvmmsg)      | 64                    | 8                   | Fewer in-flight packet slots                  |
-| `RX_SLOT` (per batch slot) | 64 KB (`MAX_PKT`)  | ~9 KB (`MAX_TUN_PKT`+hdr) | Real datagrams never exceed one TUN frame     |
-| **Per-worker RX array** | **64 × 64 KB = 4 MB** | **8 × ~9 KB ≈ 72 KB** | ~57× smaller — the single biggest RAM win     |
+- `sudo`: ReVPN creates a TUN network interface, which needs root.
+- `--server`: run as the rendezvous/relay server.
+- `--port 9000`: the UDP port clients connect to.
 
-Each knob is independently overridable, e.g. `-DREVPN_LOWMEM -DREVPN_BATCH=16`
-if you want a larger batch. Combined with `--workers 1` at runtime, the engine's
-own buffers drop from multiple megabytes per worker to well under 200 KB total.
-The TUN MTU (`--mtu 1380`) bounds packet size, so the smaller `RX_SLOT` cannot
-truncate real traffic.
+You should see it start up and wait for clients. Leave it running and open a
+second terminal for the next steps.
 
-> These edits live in this project's working copy of ReVPN. If you re-clone
-> upstream, re-apply them (or build from the copy under this repo). They are
-> deliberately small and `#ifdef`-guarded so they can be upstreamed cleanly.
+> No flags handy? Run `./ReVPN.sh` with no arguments for a full-screen menu.
+> Pick **Server** and fill in the port.
+
+### 2.6 Keep the server running forever (systemd)
+
+When the test works, press `Ctrl+C` and install it as a service so it survives
+reboots:
+
+```sh
+sudo tee /etc/systemd/system/revpn-server.service >/dev/null <<EOF
+[Unit]
+Description=ReVPN server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=$PWD/build/ReVPN-engine --mode server --port 9000
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now revpn-server
+sudo systemctl status revpn-server      # should say: active (running)
+journalctl -u revpn-server -f           # live log (Ctrl+C to quit)
+```
+
+Your server address is now **`203.0.113.10:9000`**. Write it down, you'll
+type it into the modem's dashboard in Step 7.
+
+> **No server at all?** ReVPN also has a **decentralized** mode where peers
+> swap short tokens (by hand or through a Telegram bot) instead of using a
+> server. You can pick it in the dashboard in Step 7. A server is still the
+> easiest and most reliable option.
 
 ---
 
-## 4. Which ReVPN mode fits a modem
+## Step 3 — Prepare your PC
 
-The modem sits behind the carrier's CGNAT, so it's a natural **client/peer**,
-not a public relay.
-
-| Mode            | Fit for this dongle                                                    |
-|-----------------|------------------------------------------------------------------------|
-| `--client`      | **Recommended.** Dongle joins a mesh via a rendezvous server, P2P hole-punch with relay fallback. |
-| `--decentralized` | Good when you have no server — exchange STUN tokens out-of-band. |
-| `--server`      | Only if you also have a public reachable endpoint; CGNAT usually rules it out. |
-| `--stress`      | Benchmarking only.                                                     |
-
-Core flags we use: `--port`, `--connect <ip:port>`, `--vpn-ip`, `--subnet`,
-`--mtu`, `--encrypt/--no-encrypt`, `--relay-only`, `--workers`, `--node-id`.
-
-Example (as **root** on the dongle):
+On the Linux PC you'll plug the modem into:
 
 ```sh
-/data/local/tmp/ReVPN-engine --mode client \
-  --connect 203.0.113.10:9000 \
-  --vpn-ip 10.13.0.2 --subnet 10.13.0.0/24 \
-  --mtu 1380 --workers 1
+git clone https://github.com/NonStopBle/ReVPN-LTE
+cd ReVPN-LTE
 ```
+
+`install.sh` installs any missing tools for you, but here is what it needs, so
+you know:
+
+```sh
+sudo apt install -y adb g++-arm-linux-gnueabihf cmake git python3 cpio gzip usbutils
+```
+
+| Tool | Used for |
+|---|---|
+| `adb` | Talking to the modem (Android Debug Bridge) |
+| `g++-arm-linux-gnueabihf` | Cross-compiling ReVPN for the modem's ARM CPU |
+| `cmake`, `git` | Building ReVPN |
+| `python3`, `cpio`, `gzip` | Unpacking and patching the boot image |
+| `lsusb` (usbutils) | Detecting EDL mode |
+| [`edl`](https://github.com/bkerler/edl) | Reading and writing the modem's flash in EDL mode. `install.sh` installs it into `~/tools/edlenv` |
 
 ---
 
-## 5. Run control script
+## Step 4 — Plug in the modem and check it
 
-The engine reports status only to **stdout** (interactive `s` key) — it has no
-HTTP or socket API. So we background it, redirect its log to a file, and manage
-it with a tiny script. The web page ([§7](#7-management-web-page)) just calls
-this script.
-
-`/data/local/tmp/revpn-ctl.sh`:
+1. Put the SIM card in the modem.
+2. Plug the modem into the PC's USB port.
+3. Wait ~30 seconds for it to boot (the LEDs light up).
+4. Check that the PC sees it:
 
 ```sh
-#!/data/local/tmp/busybox sh
-# Minimal ReVPN supervisor for the modem. Run as root.
-BB=/data/local/tmp/busybox
-BIN=/data/local/tmp/ReVPN-engine
-DIR=/data/local/tmp/revpn
-CONF=$DIR/revpn.conf          # KEY=VALUE lines: CONNECT, VPN_IP, PORT, MTU, ENCRYPT
-PID=$DIR/revpn.pid
-LOG=$DIR/revpn.log
-$BB mkdir -p "$DIR"
-
-start() {
-  [ -f "$PID" ] && $BB kill -0 "$($BB cat "$PID")" 2>/dev/null && { echo "already running"; return; }
-  . "$CONF" 2>/dev/null
-  set -- --mode client --connect "$CONNECT" --vpn-ip "$VPN_IP" \
-         --mtu "${MTU:-1380}" --workers 1
-  [ "$ENCRYPT" = "false" ] && set -- "$@" --no-encrypt
-  $BB setsid "$BIN" "$@" >"$LOG" 2>&1 &
-  echo $! > "$PID"
-  echo "started pid $(cat "$PID")"
-}
-stop() {
-  [ -f "$PID" ] && $BB kill "$($BB cat "$PID")" 2>/dev/null
-  $BB rm -f "$PID"; echo stopped
-}
-status() {
-  if [ -f "$PID" ] && $BB kill -0 "$($BB cat "$PID")" 2>/dev/null; then
-    echo "RUNNING pid=$($BB cat "$PID")"
-  else echo STOPPED; fi
-}
-case "$1" in
-  start) start ;; stop) stop ;; restart) stop; start ;;
-  status) status ;; log) $BB tail -n 60 "$LOG" ;;
-  *) echo "usage: $0 {start|stop|restart|status|log}" ;;
-esac
+adb devices
 ```
+
+Expected:
+
+```
+List of devices attached
+0123456789ABCDEF    device
+```
+
+- `device`: good, continue.
+- `unauthorized`: unplug and replug.
+- Empty list: try another USB port or cable. See [Troubleshooting](#troubleshooting).
+
+5. Check whether it's already rooted:
 
 ```sh
-adb push revpn-ctl.sh /data/local/tmp/revpn-ctl.sh
-adb shell 'chmod 755 /data/local/tmp/revpn-ctl.sh'
+adb shell id
 ```
+
+- `uid=0(root)`: already rooted. You can skip Step 5 and run `./install.sh --no-root`.
+- `uid=2000(shell)`: not rooted (normal for HiMI units). Continue to Step 5.
 
 ---
 
-## 6. Low-footprint tuning cheat sheet
+## Step 5 — Root the modem (EDL)
 
-| Lever                | Setting                         | Why                                            |
-|----------------------|----------------------------------|------------------------------------------------|
-| Build type           | `MinSizeRel` (`-Os`)            | Smallest binary; storage/RAM are the limits    |
-| Strip                | `strip ReVPN-engine`            | Removes symbols, big size win                  |
-| AF_XDP               | **OFF**                          | Kernel 3.10 has no XDP; avoids libbpf bloat    |
-| `-march=native`      | **OFF**                          | Must match generic ARMv7, not the build host   |
-| LTO                  | ON                               | Smaller + faster at no runtime cost            |
-| Worker threads       | `--workers 1`                   | Fewer stacks/buffers; link is the bottleneck   |
-| Crypto               | libsodium for real use           | XOR is a placeholder only; choose consciously  |
-| MTU                  | `--mtu 1380` (default)          | Avoids fragmentation over the LTE path         |
-| Location             | `/data/local/tmp` (`/data`)     | `/system` is read-only; `/data` has 1.5 GB     |
-| Static C++ runtime   | `-static-libstdc++ -static-libgcc` | Avoid depending on the dongle's old libs    |
-| Logging              | rotate/trim `revpn.log`         | Don't let the log grow on a tiny disk          |
+**Why root?** ReVPN creates a virtual network card (`/dev/tun`). On this modem
+only root can open it. The modem ships without root and `adb root` is blocked,
+so we flip one setting (`ro.secure=1` → `0`) inside the boot image. After that,
+`adb` starts as root at every boot. Nothing else changes: the kernel and the
+radio are untouched.
 
-RAM reality check: with ~13 MB nominally free (most RAM is reclaimable
-cache), a single-worker stripped engine fits, but keep an eye on `free -m` and
-`dmesg` for the low-memory killer. If it gets killed, lower MTU/worker buffers
-before anything else.
+`install.sh` does this whole step automatically. Here is what happens:
 
----
+### 5.1 Enter EDL mode
 
-## 7. Management web page
+**EDL** (Emergency Download) is a Qualcomm recovery mode built into the chip,
+below the bootloader. In EDL the PC can read and write the flash directly.
 
-A single static page served by **busybox httpd** on port **8080**, calling
-small CGI scripts that shell out to `revpn-ctl.sh`. It never touches the stock
-UI on port 80.
-
-```
-/data/local/tmp/revpn-web/
-├── www/
-│   └── index.html          # the dashboard (status, start/stop, config form, log)
-└── cgi-bin/
-    ├── status              # -> revpn-ctl.sh status   (text/plain)
-    ├── start               # -> revpn-ctl.sh start
-    ├── stop                # -> revpn-ctl.sh stop
-    ├── log                 # -> revpn-ctl.sh log
-    └── save                # writes revpn.conf from form fields
-```
-
-Start the server (as root, so the CGIs can control the root-owned engine):
+**Way A — software (try first):**
 
 ```sh
-/data/local/tmp/busybox httpd -p 8080 -h /data/local/tmp/revpn-web/www \
-  -c /data/local/tmp/revpn-web/httpd.conf
+adb reboot edl
 ```
 
-`httpd.conf` maps `/cgi-bin` as executable. Then open
-**`http://192.168.100.1:8080`** from any device on the dongle's network.
+**Way B — hardware: short D+ to GND.** Use this if Way A doesn't work, or the
+modem doesn't boot.
 
-What the page shows / does:
+1. **Unplug** the modem from the PC.
+2. Look at the modem's USB-A plug with the **contacts facing up**. From left to
+   right, the 4 pins are:
 
-- **Status badge** — RUNNING/STOPPED, PID, polled from `/cgi-bin/status`.
-- **Start / Stop / Restart** buttons.
-- **Config form** — server `--connect`, `--vpn-ip`, `--mtu`, encryption on/off;
-  POSTs to `/cgi-bin/save`, which rewrites `revpn.conf`.
-- **Live log tail** — last lines of `revpn.log` (parsed peer/stat lines from the
-  engine's status output), refreshed on an interval.
+   ```
+    ┌──────────────────────────┐
+    │  ▭     ▭     ▭     ▭     │
+    │ VBUS   D-    D+   GND    │
+    └──────────────────────────┘
+   ```
 
-> Because the engine has no machine-readable status, the "peers / throughput"
-> view is produced by parsing the engine's human status lines out of the log.
-> It's best-effort, not a protocol API.
+3. With **tweezers or a thin wire**, connect (short) the **D+** pin to the
+   **GND** pin. They are the two pins on the right, side by side.
+4. **Keep them shorted** and plug the modem into the PC.
+5. Hold for **2–3 seconds**, then remove the tweezers.
+6. The LEDs stay **off**. That's normal in EDL.
 
-The HTML/CGI implementations live in [`revpn-web/`](./revpn-web/) in this repo
-(to be added) — copy that folder to `/data/local/tmp/revpn-web/`.
-
----
-
-## 8. Autostart on boot (optional)
-
-The dongle's Android `init` is locked (`/system` read-only), so the clean way is
-a small loop launched from somewhere writable, or — if you have Magisk — a
-`post-fs-data.d` / `service.d` script:
+**Confirm you are in EDL:**
 
 ```sh
-# /data/adb/service.d/revpn.sh  (Magisk)
-#!/system/bin/sh
-until [ -e /dev/tun ]; do sleep 1; done
-/data/local/tmp/revpn-ctl.sh start
-/data/local/tmp/busybox httpd -p 8080 \
-  -h /data/local/tmp/revpn-web/www -c /data/local/tmp/revpn-web/httpd.conf
+lsusb | grep 05c6:9008
 ```
 
----
+Expected: `... ID 05c6:9008 Qualcomm, Inc. Gobi Wireless Modem (QDL mode)`.
+If nothing shows, unplug and repeat. `install.sh` keeps asking until EDL is
+detected.
 
-## 9. Troubleshooting
-
-| Symptom                                  | Likely cause / fix                                             |
-|------------------------------------------|----------------------------------------------------------------|
-| `open /dev/tun: Permission denied`       | Not root — see [§2.1](#21-root-on-the-dongle-required-to-open-tun). |
-| `TUN: Operation not permitted`           | Same; or kernel built without TUN (check `/dev/tun` exists).   |
-| Binary won't exec (`not found`)          | Wrong arch — must be `armhf`, or a broken self-symlink; re-push. |
-| Killed after a few seconds               | Low-memory killer — drop `--workers`, lower MTU, trim log.     |
-| No peers connect                         | CGNAT on the LTE side; use `--relay-only` or a reachable server. |
-| Web page loads but buttons do nothing    | httpd not run as root, or `cgi-bin` not marked executable in `httpd.conf`. |
-| Changes lost after reset                 | `/data/local/tmp` survives reboot but not factory reset.       |
-
----
-
-## 10. Legal / license
-
-ReVPN is licensed **PolyForm Noncommercial 1.0.0** — personal/noncommercial use
-only; commercial use needs a separate license from its authors (Rezier Labs).
-This repo is deployment tooling around it and does not relicense ReVPN. Only run
-this on a modem **you own**, on networks and a carrier plan you're authorized to
-use.
-
-## Layout of this repo
-
-```
-.
-├── README.md                 # this file
-├── toolchain-armhf.cmake     # cross-compile toolchain for the dongle
-├── revpn-lowmem.patch        # source edits to meshvpn.cpp (the -DREVPN_LOWMEM knobs)
-├── revpn-ctl.sh              # process supervisor (runs on the dongle)
-├── deploy.sh                 # push manager + supervisor to the dongle
-└── revpn-web/                # busybox-httpd management page + CGI
-    ├── www/index.html
-    ├── httpd.conf
-    └── cgi-bin/{status,start,stop,restart,log,config,save}
-```
-
-Apply the source patch to a fresh ReVPN clone with:
+### 5.2 Back up the whole flash (automatic)
 
 ```sh
-cd ReVPN && git apply /path/to/revpn-lowmem.patch
+./get_firmware.sh                 # writes ./firmware-backup-YYYYMMDD/
 ```
+
+This copies **every partition**. It's read-only and never writes to the modem.
+It also saves `SHA256SUMS.critical` for the partitions that hold your **IMEI and
+radio calibration** (`modem`, `fsg`, `modemst1/2`, `persist`, `sec`).
+
+> 📁 **Copy this backup folder to a USB stick or the cloud.** Those partitions
+> can't be regenerated if lost.
+
+### 5.3 Patch and flash the boot image (automatic)
+
+```sh
+BK=./firmware-backup-YYYYMMDD ./patch_firmware.sh --flash
+```
+
+This script:
+
+1. Unpacks `boot.bin` from the backup.
+2. Changes **only** `ro.secure=1` → `ro.secure=0` in `default.prop`.
+3. Repacks it with the kernel and device tree **byte-for-byte identical**.
+4. Checks that the change survived, **before** writing anything.
+5. Writes it to the `boot` partition, reads it back, and compares the two.
+6. Restarts the modem and checks that `adb shell id` reports `uid=0(root)`.
+
+If any check fails, it stops and writes nothing.
+
+---
+
+## Step 6 — Run install.sh
+
+```sh
+./install.sh
+```
+
+What you'll see, step by step:
+
+| Stage | What it does | What you do |
+|---|---|---|
+| **1/5 Tools** | Installs missing PC packages and `edl` | Type your sudo password if asked |
+| **2/5 Find modem** | Waits up to 2 min for the modem over adb or EDL | **Plug the modem in** now |
+| **3/5 Root** | If not root: EDL → backup → patch → flash → reboot | If prompted, **short D+ to GND** (Step 5.1 Way B) and press ENTER |
+| **4/5 Build** | Clones ReVPN, applies `revpn-lowmem.patch`, builds a ~850 KB **static ARM** engine | Wait 1–3 min |
+| **5/5 Deploy** | Pushes the engine, supervisor, Telegram agent and web dashboard to `/data/local/tmp`, then starts the dashboard on port **8080** | Nothing |
+
+It ends with:
+
+```
+Install complete!
+  Open  http://192.168.100.1:8080   login: admin / admin
+```
+
+> **What's `revpn-lowmem.patch`?** The modem has only ~390 MB of RAM. Stock
+> ReVPN asks for ~128 MB of socket buffers per worker, which is fine on a PC but
+> too much here. The patch shrinks the buffers (for example 4 MB → 72 KB per
+> worker) without changing the protocol. It also makes ReVPN find the modem's
+> TUN device at `/dev/tun`. On the modem, the engine idles at about **440 KB RAM**.
+
+---
+
+## Step 7 — Configure ReVPN in the web dashboard
+
+1. Connect your laptop or phone to the **modem's Wi-Fi**, or stay on USB.
+2. Open **http://192.168.100.1:8080** in a browser.
+3. Log in with **admin / admin**, then **change the password right away**
+   (Password section).
+4. Fill in the settings:
+
+| Field | What to enter | Example |
+|---|---|---|
+| **Mode** | `client` (uses your server from Step 2) or `decentralized` (no server) | `client` |
+| **Server** | Your server's `IP:port` from Step 2 | `203.0.113.10:9000` |
+| **Comm** | `p2p` = direct when possible (recommended). `relay` = always through the server (for very strict networks) | `p2p` |
+| **VPN IP** | This modem's address on the VPN. **Must be different on every device** | `10.13.0.2` |
+| **MTU** | Keep the default | `1380` |
+| **Encrypt** | Leave on | on |
+| **LAN bridge** | On = remote VPN peers can also reach devices on the modem's Wi-Fi (192.168.100.x) | optional |
+
+5. Press **Save**, then **Enable**.
+6. The status badge turns **RUNNING** and the log shows the engine connecting
+   to the server.
+
+**Enable** turns on a supervisor on the modem. It restarts ReVPN whenever it
+exits or the 4G link drops. **Disable** stops it. The setting is remembered
+across reboots.
+
+---
+
+## Step 8 — Connect another computer to the mesh
+
+On each other machine that should join (home PC, laptop, Pi):
+
+```sh
+git clone https://github.com/NonStopBle/ReVPN
+cd ReVPN
+./build.sh
+sudo ./ReVPN.sh --client --connect 203.0.113.10:9000 --vpn-ip 10.13.0.3
+```
+
+Give each device its **own** VPN IP: `10.13.0.3`, `10.13.0.4`, ...
+On Windows, use `ReVPN.bat` from the ReVPN repo instead.
+
+---
+
+## Step 9 — Test that it works
+
+From the computer you set up in Step 8:
+
+```sh
+ping 10.13.0.2          # the modem
+```
+
+From the modem (`adb shell`):
+
+```sh
+ping -c 3 10.13.0.3     # the computer
+ip addr show tun0       # should show 10.13.0.2
+```
+
+In the dashboard, the **Peers** panel lists connected nodes and whether each
+link is **p2p** or **relay**.
+
+---
+
+## Step 10 — Autostart and updates
+
+- **Autostart:** `revpn-autostart.sh` starts the dashboard at boot. It also
+  brings the tunnel back up if it was enabled before the reboot. It lives on
+  `/data`, so you can edit it without reflashing.
+- **Update the manager / scripts:** `git pull && ./deploy.sh`
+- **Update the ReVPN engine:** `cd ReVPN && git pull && cd .. && ./install.sh --no-root`
+
+---
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `adb devices` is empty | Try another USB port or cable. Run `sudo adb kill-server; adb devices`. Add udev rules (`sudo apt install android-sdk-platform-tools-common`) |
+| `lsusb` doesn't show `05c6:9008` | Not in EDL. Redo the **D+ to GND** short (Step 5.1 B), and keep it shorted *while* plugging in |
+| `edl` says "Sahara" / handshake error | Unplug, wait 10 s, re-enter EDL. Use a USB 2.0 port if you can |
+| `adb shell id` still shows `uid=2000` after flashing | The flash didn't stick. Re-run `BK=... ./patch_firmware.sh --flash` |
+| Dashboard won't load | `adb shell /data/local/tmp/busybox ps w \| grep httpd`. If missing, rerun `./install.sh --no-root` |
+| `open /dev/tun: Permission denied` | Engine not running as root. See Step 5 |
+| Status stays STOPPED / "server unreachable" | Check that UDP 9000 is open on the VPS **and** in the provider panel (Step 2.4) |
+| Peers show **relay**, never p2p | Normal behind strict carrier CGNAT. It works, just via the server |
+| Modem reboots or the engine gets killed | Low RAM. Keep Workers = 1 and MTU = 1380 |
+
+---
+
+## Undo everything (back to stock)
+
+Enter EDL (Step 5.1), then:
+
+```sh
+BK=./firmware-backup-YYYYMMDD ./patch_firmware.sh revert
+```
+
+This writes back the original `boot.bin`, verifies it, and restarts the modem.
+EDL sits below the bootloader, so **you can always get back in**, even after a
+bad flash.
+
+---
+
+## Repo layout
+
+```
+ReVPN-LTE/
+├── install.sh              ← one-command installer (start here)
+├── get_firmware.sh         EDL full backup (read-only)
+├── patch_firmware.sh       ro.secure=0 boot patch: build / --flash / revert
+├── deploy.sh               push manager + scripts to the modem
+├── revpn-ctl.sh            supervisor on the modem (enable/disable/status/log)
+├── revpn-autostart.sh      boot-time starter
+├── revpn-lowmem.patch      low-RAM + /dev/tun patch for ReVPN
+├── toolchain-armhf.cmake   cross-compile settings
+├── revpn-web/              web dashboard (busybox httpd + CGI)
+├── revpn-tg/               Telegram token exchange (decentralized mode)
+└── docs/
+    ├── ADVANCED.md         full technical deep-dive (hardware, manual steps, tuning)
+    └── images/
+```
+
+For the low-level details (hardware table, manual EDL commands, build flags,
+memory tuning), see **[docs/ADVANCED.md](docs/ADVANCED.md)**.
+
+---
+
+## Credits
+
+**Creative by Rezier Labs**: ReVPN engine, ReVPN-LTE tooling, web dashboard and modem port.
+
+Thanks to [theXappy/UZ801-LTE-USB-MODEM](https://github.com/theXappy/UZ801-LTE-USB-MODEM)
+for UZ801 hardware research, and [bkerler/edl](https://github.com/bkerler/edl) for the EDL tool.
+
+## License
+
+ReVPN is licensed under **PolyForm Noncommercial 1.0.0**: personal and
+noncommercial use only. This repo is deployment tooling around ReVPN and
+doesn't relicense it. Only modify hardware you own, and only use networks and
+carrier plans you're allowed to use.
