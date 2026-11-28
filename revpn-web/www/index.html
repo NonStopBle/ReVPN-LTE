@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>ReVPN Manager</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a2f3a;
+    --txt:#e6e9ef; --dim:#8b93a3; --accent:#4f8cff; --ok:#39c07a; --bad:#e5544b; --warn:#e0a938;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);
+    font:14px/1.5 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif}
+  header{display:flex;align-items:center;gap:.6rem;padding:14px 16px;
+    border-bottom:1px solid var(--line);background:var(--panel)}
+  header h1{font-size:16px;margin:0;font-weight:600;letter-spacing:.2px}
+  header .sub{color:var(--dim);font-size:12px}
+  .wrap{max-width:720px;margin:0 auto;padding:16px;display:grid;gap:16px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .card h2{font-size:13px;margin:0 0 12px;color:var(--dim);
+    text-transform:uppercase;letter-spacing:.08em;font-weight:600}
+  .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .pill{display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;
+    font-weight:600;background:var(--panel2);border:1px solid var(--line)}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--dim)}
+  .dot.ok{background:var(--ok);box-shadow:0 0 0 3px rgba(57,192,122,.18)}
+  .dot.bad{background:var(--bad);box-shadow:0 0 0 3px rgba(229,84,75,.18)}
+  .dot.warn{background:var(--warn);box-shadow:0 0 0 3px rgba(224,169,56,.18)}
+  .meta{color:var(--dim);font-size:12px;margin-left:auto}
+  button{font:inherit;font-weight:600;color:var(--txt);background:var(--panel2);
+    border:1px solid var(--line);border-radius:9px;padding:9px 14px;cursor:pointer}
+  button:hover{border-color:var(--accent)}
+  button:active{transform:translateY(1px)}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.danger{border-color:var(--bad);color:#ffb4af}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  label{display:block;font-size:12px;color:var(--dim);margin:0 0 4px}
+  input,select{width:100%;font:inherit;color:var(--txt);background:var(--bg);
+    border:1px solid var(--line);border-radius:8px;padding:9px 10px}
+  input:focus,select:focus{outline:none;border-color:var(--accent)}
+  .full{grid-column:1/-1}
+  pre{margin:0;background:#0b0d11;border:1px solid var(--line);border-radius:8px;
+    padding:12px;max-height:320px;overflow:auto;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;
+    color:#cdd6e4;white-space:pre-wrap;word-break:break-word}
+  .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);
+    background:var(--panel2);border:1px solid var(--line);border-radius:10px;
+    padding:10px 16px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+  .toast.show{opacity:1}
+  textarea{width:100%;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;color:var(--txt);
+    background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 10px;resize:vertical}
+  textarea:focus{outline:none;border-color:var(--accent)}
+  .tok{display:flex;gap:8px;align-items:stretch}
+  .tok code{flex:1;min-width:0;background:#0b0d11;border:1px solid var(--line);border-radius:8px;
+    padding:9px 10px;font:12px ui-monospace,Menlo,Consolas,monospace;word-break:break-all;color:#cdd6e4}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line)}
+  th{color:var(--dim);font-weight:600;font-size:12px}
+  td.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+  .tag{font-size:11px;padding:2px 7px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
+  .tag.ok{color:var(--ok);border-color:rgba(57,192,122,.5)}
+  .tag.warn{color:var(--warn);border-color:rgba(224,169,56,.5)}
+  .hint{color:var(--dim);font-size:12px;margin:6px 0 0}
+  .hide{display:none!important}
+  #btnLogout{margin-left:auto;padding:6px 12px}
+  footer{color:var(--dim);font-size:11px;text-align:center;padding:4px 0 24px}
+</style>
+</head>
+<body>
+<header>
+  <h1>ReVPN Manager</h1>
+  <span class="sub">MSM8916 · 4G LTE modem</span>
+  <button id="btnLogout" type="button" title="Sign out of the manager">Log out</button>
+</header>
+
+<div class="wrap">
+
+  <section class="card">
+    <h2>Status</h2>
+    <div class="row">
+      <span class="pill"><span id="dot" class="dot"></span><span id="state">checking…</span></span>
+      <span id="pid" class="meta"></span>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button id="btnEnable" class="primary">Enable</button>
+      <button id="btnDisable" class="danger">Disable</button>
+      <button id="btnRefresh" style="margin-left:auto">Refresh</button>
+    </div>
+    <div class="row" style="margin-top:8px"><span id="conn" class="meta" style="margin:0"></span></div>
+  </section>
+
+  <section class="card">
+    <h2>Configuration</h2>
+    <form id="cfg" class="grid">
+      <div class="full">
+        <label for="mode">Mode (--mode)</label>
+        <select id="mode" name="MODE">
+          <option value="client">Client — via a ReVPN server (relay / p2p)</option>
+          <option value="decentralized">Decentralized — peer-to-peer, no server, token exchange</option>
+        </select>
+      </div>
+      <div class="dec">
+        <label for="peer_id">Peer ID (--id, shown to other peers)</label>
+        <input id="peer_id" name="PEER_ID" placeholder="modem" maxlength="32" autocomplete="off">
+      </div>
+      <div class="dec">
+        <label for="dport">UDP port (--port)</label>
+        <input id="dport" name="DPORT" placeholder="51001" inputmode="numeric">
+      </div>
+      <div class="full cli">
+        <label for="server">Server (--server, host:port)</label>
+        <input id="server" name="SERVER" placeholder="192.168.100.106:9000" autocomplete="off">
+      </div>
+      <div class="cli">
+        <label for="comm">Comm mode (--comm)</label>
+        <select id="comm" name="COMM">
+          <option value="p2p">P2P (default — direct, hole-punched)</option>
+          <option value="relay">Relay (always via server)</option>
+        </select>
+      </div>
+      <div>
+        <label for="vpn_ip">VPN IP (--vpn-ip)</label>
+        <input id="vpn_ip" name="VPN_IP" placeholder="10.13.0.2" autocomplete="off">
+      </div>
+      <div>
+        <label for="mtu">MTU (--mtu)</label>
+        <input id="mtu" name="MTU" placeholder="1380" inputmode="numeric">
+      </div>
+      <div>
+        <label for="encrypt">Encryption</label>
+        <select id="encrypt" name="ENCRYPT">
+          <option value="true">On (libsodium build)</option>
+          <option value="false">Off (--no-encrypt)</option>
+        </select>
+      </div>
+      <div>
+        <label for="bridge">LAN bridge (expose dongle's clients)</label>
+        <select id="bridge" name="BRIDGE">
+          <option value="false">Off</option>
+          <option value="true">On — remote peers can reach the LAN</option>
+        </select>
+      </div>
+      <div>
+        <label for="lan_net">LAN subnet (--bridge)</label>
+        <input id="lan_net" name="LAN_NET" placeholder="192.168.100.0/24" autocomplete="off">
+      </div>
+      <div>
+        <label for="lan_if">LAN interface</label>
+        <input id="lan_if" name="LAN_IF" placeholder="bridge1" autocomplete="off">
+      </div>
+      <div class="full row" style="margin-top:4px">
+        <button type="submit" class="primary">Save config</button>
+        <span class="meta">Saved to /data/local/tmp/revpn/revpn.conf · applied on next Enable</span>
+      </div>
+    </form>
+  </section>
+
+  <section class="card dec" id="p2pCard">
+    <h2>Peer-to-peer</h2>
+    <label>This node's token</label>
+    <div class="tok"><code id="myTok">— appears after Enable (needs a STUN round-trip)</code>
+      <button id="btnCopy" type="button">Copy</button></div>
+    <p class="hint">Published to Telegram automatically (encrypted). You can also send it to a peer by hand.</p>
+
+    <div class="row" style="margin:16px 0 8px">
+      <label style="margin:0">Peers</label>
+      <span id="engLine" class="meta"></span>
+    </div>
+    <table><thead><tr><th>ID</th><th>VPN IP</th><th>Public address</th><th>Source</th><th>Link</th></tr></thead>
+      <tbody id="peerRows"><tr><td colspan="5" class="meta">no peers yet</td></tr></tbody></table>
+
+    <details style="margin-top:14px">
+      <summary class="meta" style="cursor:pointer;margin:0">Add peer tokens by hand</summary>
+      <form id="manual" style="margin-top:10px">
+        <textarea id="manualTok" name="TOKENS" rows="3" placeholder="one token per line"></textarea>
+        <div class="row" style="margin-top:8px">
+          <button type="submit">Save manual tokens</button>
+          <span class="meta">Kept alongside Telegram peers · restarts the engine</span>
+        </div>
+      </form>
+    </details>
+  </section>
+
+  <section class="card dec">
+    <h2>Telegram token exchange</h2>
+    <form id="tgcfg" class="grid">
+      <div>
+        <label for="tg_enable">Automatic exchange</label>
+        <select id="tg_enable" name="TG_ENABLE" form="cfg">
+          <option value="false">Off</option>
+          <option value="true">On — sync through the bot</option>
+        </select>
+      </div>
+      <div>
+        <label for="tg_poll">Check every (seconds)</label>
+        <input id="tg_poll" name="TG_POLL" form="cfg" placeholder="60" inputmode="numeric">
+      </div>
+      <div class="full">
+        <label for="tg_bot">Bot token <span id="botSet" class="tag">not set</span></label>
+        <input id="tg_bot" name="TG_BOT" type="password" placeholder="123456789:AA… (blank = keep current)" autocomplete="off">
+      </div>
+      <div>
+        <label for="tg_chat">Group chat ID</label>
+        <input id="tg_chat" name="TG_CHAT" placeholder="-1001234567890" autocomplete="off">
+      </div>
+      <div>
+        <label for="tg_pass">Shared passphrase <span id="passSet" class="tag">not set</span></label>
+        <input id="tg_pass" name="PASS" type="password" placeholder="same on every peer · blank = keep" autocomplete="new-password">
+      </div>
+      <div class="full row" style="margin-top:4px">
+        <button type="submit" class="primary">Save</button>
+        <button type="button" id="btnTgTest">Test</button>
+        <button type="button" id="btnTgSync">Sync now</button>
+        <span id="tgStatus" class="meta"></span>
+      </div>
+    </form>
+    <p class="hint">Use one bot and one private group for the whole mesh; make the bot an admin (it pins a message
+      holding every peer's encrypted token). Every peer needs the same bot token, chat ID and passphrase.</p>
+  </section>
+
+  <section class="card">
+    <h2>Account</h2>
+    <form id="acct" class="grid">
+      <div class="full">
+        <label for="cur">Current password</label>
+        <input id="cur" name="CUR" type="password" autocomplete="current-password">
+      </div>
+      <div>
+        <label for="user">New username</label>
+        <input id="user" name="USER" placeholder="admin" autocomplete="off">
+      </div>
+      <div>
+        <label for="pass">New password</label>
+        <input id="pass" name="PASS" type="password" autocomplete="new-password">
+      </div>
+      <div class="full row" style="margin-top:4px">
+        <button type="submit" class="primary">Change credentials</button>
+        <span class="meta">Default admin / admin · stored hashed · re-login after change</span>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Live log</h2>
+    <div class="row" style="margin-bottom:10px">
+      <label style="margin:0"><input type="checkbox" id="auto" checked style="width:auto;vertical-align:-2px"> auto-refresh (3s)</label>
+      <button id="btnLog" style="margin-left:auto">Reload log</button>
+    </div>
+    <pre id="log">—</pre>
+  </section>
+
+  <footer>ReVPN is PolyForm Noncommercial · manager served by busybox httpd :8080</footer>
+</div>
+
+<div id="toast" class="toast"></div>
+<div id="bye" class="hide" style="position:fixed;inset:0;background:var(--bg);display:grid;place-items:center;text-align:center;padding:24px">
+  <div><h2 style="margin:0 0 8px">Signed out</h2>
+  <p class="meta" style="margin:0 0 16px">If the browser still opens the manager without asking, close the window to finish signing out.</p>
+  <button class="primary" onclick="location.href='/'">Sign in again</button></div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const api = p => "/cgi-bin/" + p;
+
+function toast(msg){
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(t._h); t._h = setTimeout(()=>t.classList.remove("show"), 2200);
+}
+
+async function get(path){
+  const r = await fetch(api(path), {cache:"no-store"});
+  return (await r.text()).trim();
+}
+
+function setState(txt){
+  // line 1: "ENABLED RUNNING pid=.." | "ENABLED RETRYING" | "DISABLED STOPPED"
+  // line 2 (optional): last engine status/connection line
+  const lines = txt.split("\n");
+  const head = lines[0] || "";
+  const enabled = /^ENABLED/.test(head);
+  const running = /RUNNING/.test(head);
+  const retrying = /RETRYING|WAITING/.test(head);
+  const waiting = /WAITING/.test(head);
+  $("#dot").className = "dot " + (running ? "ok" : (retrying ? "warn" : "bad"));
+  $("#state").textContent = !enabled ? "Disabled"
+      : (running ? "Connected / running" : (waiting ? "Waiting for peer tokens…" : (retrying ? "Retrying…" : "Enabled")));
+  const m = head.match(/pid=(\d+)/);
+  $("#pid").textContent = m ? ("pid " + m[1]) : "";
+  $("#conn").textContent = lines[1] || "";
+  $("#btnEnable").disabled = enabled;
+  $("#btnDisable").disabled = !enabled;
+}
+
+async function refresh(){
+  try { setState(await get("status")); }
+  catch(e){ $("#state").textContent = "unreachable"; $("#dot").className = "dot bad"; }
+}
+
+async function loadLog(){
+  try { $("#log").textContent = (await get("log")) || "(empty)"; $("#log").scrollTop = $("#log").scrollHeight; }
+  catch(e){ $("#log").textContent = "(log unavailable)"; }
+}
+
+async function action(name){
+  try { const out = await get(name); toast(out || name); }
+  catch(e){ toast(name + " failed"); }
+  await refresh(); await loadLog();
+}
+
+$("#btnEnable").onclick  = ()=>action("enable");
+$("#btnDisable").onclick = ()=>action("disable");
+$("#btnRefresh").onclick = refresh;
+$("#btnLog").onclick     = loadLog;
+
+async function post(path, form){
+  const body = new URLSearchParams(new FormData(form)).toString();
+  const r = await fetch(api(path), {method:"POST",
+    headers:{"Content-Type":"application/x-www-form-urlencoded"}, body});
+  return (await r.text()).trim();
+}
+
+// Mode switch: show server fields for client, P2P cards for decentralized.
+function applyMode(){
+  const dec = $("#mode").value === "decentralized";
+  document.querySelectorAll(".dec").forEach(e=>e.classList.toggle("hide", !dec));
+  document.querySelectorAll(".cli").forEach(e=>e.classList.toggle("hide", dec));
+}
+$("#mode").onchange = applyMode;
+
+// Token payload: base64("id,pub_ip,pub_port,vpn_ip,node_id,lan_ip,lan_port,nat_delta")
+function parseTok(t){
+  try{
+    const f = atob(t).split(",");
+    const v = Number(f[3])>>>0;            // inet_addr() value printed on little-endian
+    const vpn = [v&255, v>>>8&255, v>>>16&255, v>>>24].join(".");
+    return {id:f[0], pub:f[1]+":"+f[2], vpn, node:(Number(f[4])>>>0).toString(16).toUpperCase().padStart(8,"0"),
+            sym: f[7] && f[7] !== "0"};
+  }catch(e){ return null; }
+}
+const esc = s => String(s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+async function loadP2P(){
+  let txt; try{ txt = await get("p2p"); }catch(e){ return; }
+  const kv = {}, peers = [];
+  txt.split("\n").forEach(l=>{
+    const i = l.indexOf("="); if(i<0) return;
+    const k = l.slice(0,i), v = l.slice(i+1);
+    if(k==="PEER"){ const [src,tok] = v.split(" "); peers.push({src,tok}); } else kv[k]=v;
+  });
+  $("#myTok").textContent = kv.MY || "— appears after Enable (needs a STUN round-trip)";
+  $("#botSet").textContent = kv.BOT_SET==="1" ? "set" : "not set";
+  $("#botSet").className = "tag" + (kv.BOT_SET==="1" ? " ok" : "");
+  $("#passSet").textContent = kv.PASS_SET==="1" ? "set" : "not set";
+  $("#passSet").className = "tag" + (kv.PASS_SET==="1" ? " ok" : "");
+  if(kv.CHAT && document.activeElement !== $("#tg_chat")) $("#tg_chat").value = kv.CHAT;
+
+  const st = (kv.TGSTATUS||"").split(" "), age = st[0] ? Math.max(0, kv.NOW - st[0]) : null;
+  $("#tgStatus").textContent = st.length > 1 ? `last sync ${age}s ago · ${st.slice(1).join(" ")}` : "";
+
+  // engine "[Status] 0xNODE:DIRECT ..." -> per-node link state
+  const eng = kv.ENGINE || "", link = {};
+  eng.replace(/0x([0-9A-F]{8}):(\w+)/g, (_,n,s)=>{ link[n]=s; });
+  const m = eng.match(/TX:(\d+)\s+RX:(\d+)/);
+  $("#engLine").textContent = m ? `TX ${m[1]} · RX ${m[2]} pkts` : "";
+
+  const seen = new Set(), rows = [];
+  peers.forEach(p=>{
+    const t = parseTok(p.tok); if(!t || seen.has(t.node)) return; seen.add(t.node);
+    const s = link[t.node] || "—";
+    const cls = s==="DIRECT" ? "ok" : (s==="—" ? "" : "warn");
+    rows.push(`<tr><td>${esc(t.id)}</td><td class="mono">${esc(t.vpn)}</td>
+      <td class="mono">${esc(t.pub)}${t.sym?' <span class="tag" title="symmetric NAT">sym</span>':''}</td>
+      <td><span class="tag">${esc(p.src)}</span></td><td><span class="tag ${cls}">${esc(s)}</span></td></tr>`);
+  });
+  $("#peerRows").innerHTML = rows.join("") || '<tr><td colspan="5" class="meta">no peers yet</td></tr>';
+}
+
+$("#btnCopy").onclick = async ()=>{
+  const t = $("#myTok").textContent;
+  if(!/^[A-Za-z0-9+\/=]{20,}$/.test(t)) return toast("no token yet");
+  try{ await navigator.clipboard.writeText(t); toast("token copied"); }
+  catch(e){ const r=document.createRange(); r.selectNodeContents($("#myTok"));
+    const s=getSelection(); s.removeAllRanges(); s.addRange(r); toast("selected — press Ctrl+C"); }
+};
+
+$("#tgcfg").addEventListener("submit", async e=>{
+  e.preventDefault();
+  try{
+    // TG_ENABLE / TG_POLL live in revpn.conf -> save them with the main form
+    const out1 = await post("save", $("#cfg"));
+    const out2 = await post("tgsave", e.target);
+    toast(/^error/.test(out1) ? out1 : out2);
+    $("#tg_bot").value = ""; $("#tg_pass").value = "";
+  }catch(err){ toast("save failed"); }
+  loadP2P();
+});
+$("#btnTgTest").onclick = async ()=>{ toast("testing…"); try{ toast(await get("tgtest")); }catch(e){ toast("test failed"); } };
+$("#btnTgSync").onclick = async ()=>{ toast("syncing…"); try{ toast(await get("tgsync")); }catch(e){ toast("sync failed"); } loadP2P(); };
+$("#manual").addEventListener("submit", async e=>{
+  e.preventDefault();
+  try{ toast(await post("peers", e.target)); }catch(err){ toast("save failed"); }
+  loadP2P();
+});
+
+// Logout. HTTP Basic auth has no real logout: the browser caches the login.
+// Replace the cached login with a throwaway one (a request that gets 401),
+// then show a signed-out screen; "Sign in again" re-prompts.
+$("#btnLogout").onclick = async ()=>{
+  clearInterval(timer); timer = null;
+  try{
+    const x = new XMLHttpRequest();
+    x.open("GET", api("status"), true, "logout", String(Date.now()));
+    x.send();
+    await new Promise(r=>{ x.onloadend = r; setTimeout(r, 1500); });
+  }catch(e){}
+  try{ await fetch(api("status"), {cache:"no-store", headers:{Authorization:"Basic "+btoa("logout:x")}}); }catch(e){}
+  document.querySelector(".wrap").classList.add("hide");
+  $("#bye").classList.remove("hide");
+};
+
+$("#acct").addEventListener("submit", async e=>{
+  e.preventDefault();
+  const body = new URLSearchParams(new FormData(e.target)).toString();
+  try{
+    const r = await fetch(api("passwd"), {method:"POST",
+      headers:{"Content-Type":"application/x-www-form-urlencoded"}, body});
+    toast((await r.text()).trim() || "updated");
+    e.target.reset();
+  }catch(err){ toast("change failed"); }
+});
+
+$("#cfg").addEventListener("submit", async e=>{
+  e.preventDefault();
+  const body = new URLSearchParams(new FormData(e.target)).toString();
+  try{
+    const r = await fetch(api("save"), {method:"POST",
+      headers:{"Content-Type":"application/x-www-form-urlencoded"}, body});
+    toast((await r.text()).trim() || "saved");
+  }catch(err){ toast("save failed"); }
+});
+
+async function loadConfig(){
+  try{
+    const txt = await get("config");          // KEY=VALUE lines
+    txt.split("\n").forEach(line=>{
+      const i = line.indexOf("="); if(i<0) return;
+      const k = line.slice(0,i).trim(), v = line.slice(i+1).trim().replace(/^"|"$/g,"");
+      const map = {MODE:"#mode", PEER_ID:"#peer_id", DPORT:"#dport", TG_ENABLE:"#tg_enable", TG_POLL:"#tg_poll",
+                   SERVER:"#server", COMM:"#comm", VPN_IP:"#vpn_ip", MTU:"#mtu",
+                   ENCRYPT:"#encrypt", BRIDGE:"#bridge", LAN_NET:"#lan_net", LAN_IF:"#lan_if"};
+      if(map[k]){ const el=$(map[k]); if(el) el.value=v; }
+    });
+  }catch(e){}
+  applyMode();
+}
+
+let timer=null;
+function tick(){ if($("#auto").checked){ refresh(); loadLog(); if($("#mode").value==="decentralized") loadP2P(); } }
+$("#auto").onchange = ()=>{ if($("#auto").checked && !timer) timer=setInterval(tick,3000); };
+
+applyMode(); loadConfig().then(loadP2P); refresh(); loadLog();
+timer = setInterval(tick, 3000);
+</script>
+</body>
+</html>

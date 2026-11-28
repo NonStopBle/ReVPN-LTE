@@ -1,0 +1,4 @@
+#!/data/local/tmp/busybox sh
+# CGI: last lines of the engine log.
+printf 'Content-type: text/plain\r\n\r\n'
+exec /data/local/tmp/revpn-ctl.sh log

@@ -1,0 +1,4 @@
+#!/data/local/tmp/busybox sh
+# CGI: current ReVPN state. Output: text/plain, e.g. "RUNNING pid=1234" or "STOPPED".
+printf 'Content-type: text/plain\r\n\r\n'
+exec /data/local/tmp/revpn-ctl.sh status

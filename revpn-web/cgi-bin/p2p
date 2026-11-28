@@ -1,0 +1,18 @@
+#!/data/local/tmp/busybox sh
+# CGI: decentralized/Telegram state for the page, as KEY=VALUE / tagged lines.
+# Never prints secrets — only whether each one is set.
+BB=/data/local/tmp/busybox
+DIR=/data/local/tmp/revpn
+printf 'Content-type: text/plain\r\n\r\n'
+TG_BOT=""; TG_CHAT=""; [ -f "$DIR/tg.secret" ] && . "$DIR/tg.secret"
+[ -n "$TG_BOT" ] && echo "BOT_SET=1" || echo "BOT_SET=0"
+echo "CHAT=$TG_CHAT"
+[ -s "$DIR/tg.pass" ] && echo "PASS_SET=1" || echo "PASS_SET=0"
+echo "MY=$($BB cat "$DIR/my.token" 2>/dev/null)"
+echo "TGSTATUS=$($BB cat "$DIR/tg.status" 2>/dev/null)"
+echo "NOW=$($BB date +%s)"
+[ -f "$DIR/peers" ] && $BB awk 'NF==2 {print "PEER=tg " $2}' "$DIR/peers"
+[ -f "$DIR/peers.manual" ] && $BB grep -v '^#' "$DIR/peers.manual" | $BB awk 'NF {print "PEER=manual " $1}'
+L=$([ -f "$DIR/revpn.log" ] && $BB grep '^\[Status\]' "$DIR/revpn.log" | $BB tail -n1)
+echo "ENGINE=$L"
+exit 0

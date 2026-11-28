@@ -1,0 +1,79 @@
+#!/data/local/tmp/busybox sh
+# CGI: write /data/local/tmp/revpn/revpn.conf from the POSTed form.
+# Accepts x-www-form-urlencoded body with keys SERVER, COMM, VPN_IP, MTU, ENCRYPT.
+# Values are URL-decoded then hard-filtered to a safe charset, because the
+# supervisor sources this file as shell — never trust the browser here.
+BB=/data/local/tmp/busybox
+DIR=/data/local/tmp/revpn
+CONF=$DIR/revpn.conf
+$BB mkdir -p "$DIR"
+
+printf 'Content-type: text/plain\r\n\r\n'
+
+# ── read POST body (CONTENT_LENGTH bytes) ────────────────────────────────────
+len=${CONTENT_LENGTH:-0}
+body=""
+[ "$len" -gt 0 ] 2>/dev/null && body=$($BB dd bs=1 count="$len" 2>/dev/null)
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+urldecode() {                       # %XX + '+' -> bytes
+  printf '%b' "$($BB printf '%s' "$1" | $BB sed 's/+/ /g; s/%/\\x/g')"
+}
+field() {                           # field KEY  -> raw (still encoded) value
+  $BB printf '%s' "$body" | $BB tr '&' '\n' | $BB grep "^$1=" | $BB head -n1 | $BB cut -d= -f2-
+}
+clean() {                           # keep only safe chars: host:port, ip, digits
+  $BB printf '%s' "$1" | $BB tr -cd 'A-Za-z0-9.:/_-'
+}
+
+SERVER=$(clean "$(urldecode "$(field SERVER)")")
+COMM=$(clean   "$(urldecode "$(field COMM)")")
+VPN_IP=$(clean "$(urldecode "$(field VPN_IP)")")
+MTU=$(clean    "$(urldecode "$(field MTU)")")
+ENCRYPT=$(urldecode "$(field ENCRYPT)")
+BRIDGE=$(urldecode "$(field BRIDGE)")
+LAN_IF=$(clean  "$(urldecode "$(field LAN_IF)")")
+LAN_NET=$(clean "$(urldecode "$(field LAN_NET)")")
+MODE=$(clean    "$(urldecode "$(field MODE)")")
+PEER_ID=$(urldecode "$(field PEER_ID)" | $BB tr -cd 'A-Za-z0-9_-' | $BB cut -c1-32)
+DPORT=$(clean   "$(urldecode "$(field DPORT)")")
+TG_ENABLE=$(urldecode "$(field TG_ENABLE)")
+TG_POLL=$(clean "$(urldecode "$(field TG_POLL)")")
+
+# ── normalise ────────────────────────────────────────────────────────────────
+case "$COMM" in relay|p2p) ;; *) COMM=p2p ;; esac      # p2p default
+[ -n "$VPN_IP" ] || VPN_IP=10.13.0.2
+case "$MTU" in ''|*[!0-9]*) MTU=1380 ;; esac
+[ "$MTU" -lt 576 ] 2>/dev/null && MTU=576
+[ "$MTU" -gt 9216 ] 2>/dev/null && MTU=9216
+[ "$ENCRYPT" = "false" ] || ENCRYPT=true
+[ "$BRIDGE" = "true" ] || BRIDGE=false
+[ -n "$LAN_IF" ]  || LAN_IF=bridge1
+[ -n "$LAN_NET" ] || LAN_NET=192.168.100.0/24
+case "$MODE" in client|decentralized) ;; *) MODE=client ;; esac
+case "$DPORT" in ''|*[!0-9]*) DPORT=51001 ;; esac
+[ "$DPORT" -ge 1 ] 2>/dev/null && [ "$DPORT" -le 65535 ] || DPORT=51001
+[ "$TG_ENABLE" = "true" ] || TG_ENABLE=false
+case "$TG_POLL" in ''|*[!0-9]*) TG_POLL=60 ;; esac
+[ "$TG_POLL" -lt 20 ] && TG_POLL=20
+[ "$MODE" = decentralized ] && [ -z "$PEER_ID" ] && { echo "error: decentralized mode needs a Peer ID"; exit 0; }
+
+# ── write (quoted values, safe to source) ────────────────────────────────────
+{
+  echo "SERVER=\"$SERVER\""
+  echo "COMM=\"$COMM\""
+  echo "VPN_IP=\"$VPN_IP\""
+  echo "MTU=\"$MTU\""
+  echo "ENCRYPT=\"$ENCRYPT\""
+  echo "BRIDGE=\"$BRIDGE\""
+  echo "LAN_IF=\"$LAN_IF\""
+  echo "LAN_NET=\"$LAN_NET\""
+  echo "MODE=\"$MODE\""
+  echo "PEER_ID=\"$PEER_ID\""
+  echo "DPORT=\"$DPORT\""
+  echo "TG_ENABLE=\"$TG_ENABLE\""
+  echo "TG_POLL=\"$TG_POLL\""
+} > "$CONF"
+
+echo "saved: mode=$MODE id=$PEER_ID telegram=$TG_ENABLE server=$SERVER comm=$COMM vpn-ip=$VPN_IP mtu=$MTU encrypt=$ENCRYPT bridge=$BRIDGE lan=$LAN_NET/$LAN_IF"
+echo "(re-enable to apply)"

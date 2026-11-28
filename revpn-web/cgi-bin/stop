@@ -1,0 +1,4 @@
+#!/data/local/tmp/busybox sh
+# CGI: stop the ReVPN engine.
+printf 'Content-type: text/plain\r\n\r\n'
+exec /data/local/tmp/revpn-ctl.sh stop

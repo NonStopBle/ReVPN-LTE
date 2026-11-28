@@ -1,0 +1,32 @@
+#!/data/local/tmp/busybox sh
+# CGI: store Telegram secrets. POST TG_BOT, TG_CHAT, PASS. Blank = keep current.
+# Secrets live in 0600 files that are never echoed back to the browser
+# (the "config" CGI only dumps revpn.conf, which holds none of them).
+BB=/data/local/tmp/busybox
+DIR=/data/local/tmp/revpn
+umask 077; $BB mkdir -p "$DIR"
+printf 'Content-type: text/plain\r\n\r\n'
+len=${CONTENT_LENGTH:-0}; body=""
+[ "$len" -gt 0 ] 2>/dev/null && [ "$len" -lt 8192 ] && body=$($BB dd bs=1 count="$len" 2>/dev/null)
+urldecode(){ printf '%b' "$($BB printf '%s' "$1" | $BB sed 's/+/ /g; s/%/\\x/g')"; }
+field(){ $BB printf '%s' "$body" | $BB tr '&' '\n' | $BB grep "^$1=" | $BB head -n1 | $BB cut -d= -f2-; }
+
+BOT=$(urldecode "$(field TG_BOT)" | $BB tr -cd 'A-Za-z0-9:_-')
+CHAT=$(urldecode "$(field TG_CHAT)" | $BB tr -cd 'A-Za-z0-9@_-')
+PASS=$(urldecode "$(field PASS)" | $BB tr -d '\r\n')
+
+TG_BOT=""; TG_CHAT=""; [ -f "$DIR/tg.secret" ] && . "$DIR/tg.secret"
+if [ -n "$BOT" ]; then
+  case "$BOT" in [0-9]*:?*) TG_BOT=$BOT ;; *) echo "error: bot token looks wrong (expected 123456:ABC...)"; exit 0 ;; esac
+fi
+[ -n "$CHAT" ] && TG_CHAT=$CHAT
+printf 'TG_BOT="%s"\nTG_CHAT="%s"\n' "$TG_BOT" "$TG_CHAT" > "$DIR/tg.secret"
+msg="saved telegram settings"
+if [ -n "$PASS" ]; then
+  [ ${#PASS} -ge 8 ] || { echo "error: passphrase must be at least 8 characters"; exit 0; }
+  printf '%s\n' "$PASS" > "$DIR/tg.pass"
+  $BB rm -f "$DIR/tg.cache"       # old decrypts no longer valid
+  msg="$msg + passphrase"
+fi
+$BB chmod 600 "$DIR/tg.secret" "$DIR/tg.pass" 2>/dev/null
+echo "$msg"

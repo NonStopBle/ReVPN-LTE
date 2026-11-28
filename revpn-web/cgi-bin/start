@@ -1,0 +1,4 @@
+#!/data/local/tmp/busybox sh
+# CGI: start the ReVPN engine (reads /data/local/tmp/revpn/revpn.conf).
+printf 'Content-type: text/plain\r\n\r\n'
+exec /data/local/tmp/revpn-ctl.sh start

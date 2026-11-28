@@ -1,0 +1,14 @@
+#!/data/local/tmp/busybox sh
+# CGI: replace the manual peer-token list. POST TOKENS (one per line).
+# Tokens are strict base64; anything else is dropped. Restarts the engine.
+BB=/data/local/tmp/busybox
+DIR=/data/local/tmp/revpn
+umask 077
+printf 'Content-type: text/plain\r\n\r\n'
+len=${CONTENT_LENGTH:-0}; body=""
+[ "$len" -gt 0 ] 2>/dev/null && [ "$len" -lt 16384 ] && body=$($BB dd bs=1 count="$len" 2>/dev/null)
+urldecode(){ printf '%b' "$($BB printf '%s' "$1" | $BB sed 's/+/ /g; s/%/\\x/g')"; }
+raw=$(urldecode "$($BB printf '%s' "$body" | $BB tr '&' '\n' | $BB grep '^TOKENS=' | $BB cut -d= -f2-)")
+echo "$raw" | $BB tr -d '\r ' | $BB grep -E '^[A-Za-z0-9+/]{24,}=*$' | $BB sort -u > "$DIR/peers.manual"
+echo "saved $($BB wc -l < "$DIR/peers.manual") manual token(s)"
+/data/local/tmp/revpn-ctl.sh kick

@@ -1,0 +1,7 @@
+#!/data/local/tmp/busybox sh
+# CGI: dump the current saved config as KEY=VALUE lines (for the form to prefill).
+BB=/data/local/tmp/busybox
+CONF=/data/local/tmp/revpn/revpn.conf
+printf 'Content-type: text/plain\r\n\r\n'
+[ -f "$CONF" ] && $BB cat "$CONF"
+exit 0
