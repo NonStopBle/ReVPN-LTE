@@ -246,8 +246,7 @@ adb shell cat /proc/sys/net/ipv4/ip_forward   # 1
 > TUN programs open by default. You *cannot* just create it on this unit: the
 > stripped toolbox has **no `mknod` and no working `ln -s`** (`ln` returns
 > `link failed`), and `/dev` is a plain `tmpfs`. The robust fix is therefore a
-> one-line **source fallback** (included in `revpn-lowmem.patch`, see
-> [§3.4](#34-what-revpn_lowmem-changes)): try `/dev/net/tun`, then fall back to
+> one-line **source fallback** (part of ReVPN itself since 2.x): try `/dev/net/tun`, then fall back to
 > `/dev/tun`. No runtime node creation is needed. As root, opening `/dev/tun`
 > succeeds despite its `system:vpn 0660` perms.
 
@@ -323,49 +322,25 @@ set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 
 ### 3.2 Build
 
-ReVPN's upstream `build.sh` targets the host. For the dongle, invoke CMake
-directly with the toolchain + a size build, and pass **`-DREVPN_LOWMEM`** (see
-[§3.4](#34-what-revpn_lowmem-changes)) so the engine's buffers are sized for a
-~400 MB device instead of a workstation:
+`./build-engine.sh` does the whole build: it downloads the official libsodium
+release, checks it against a pinned SHA-256, cross-compiles it, then builds the
+engine from `./ReVPN` with `-DREVPN_LOWMEM` (see
+[§3.4](#34-what-revpn_lowmem-changes)) as one static ARM binary:
 
 ```sh
-git clone https://github.com/NonStopBle/ReVPN
-cd ReVPN
-git apply ../revpn-lowmem.patch     # LOWMEM buffers + /dev/tun fallback
-
-# Note: the toolchain path is resolved relative to the BUILD dir, so pass it
-# absolute. MESHVPN_LTO only engages for Release builds, so for MinSizeRel we
-# add -flto by hand. Because we set CMAKE_EXE_LINKER_FLAGS explicitly, we must
-# re-state -static -no-pie here (it overrides the toolchain's _INIT flags).
-cmake -S engine -B build-armhf \
-  -DCMAKE_TOOLCHAIN_FILE="$PWD/../toolchain-armhf.cmake" \
-  -DCMAKE_BUILD_TYPE=MinSizeRel \
-  -DMESHVPN_XDP=OFF -DMESHVPN_SODIUM=OFF -DMESHVPN_NATIVE=OFF -DMESHVPN_LTO=OFF \
-  -DCMAKE_CXX_FLAGS="-DREVPN_LOWMEM -Os -ffunction-sections -fdata-sections -flto" \
-  -DCMAKE_EXE_LINKER_FLAGS="-static -no-pie -static-libstdc++ -static-libgcc -Wl,--gc-sections -flto"
-cmake --build build-armhf -j"$(nproc)"
-arm-linux-gnueabihf-strip --strip-all build-armhf/ReVPN-engine
-file build-armhf/ReVPN-engine        # must say: statically linked
-ls -lh build-armhf/ReVPN-engine      # ~840 KB stripped (static glibc inside)
+./build-engine.sh                      # → ReVPN/build-armhf/ReVPN-engine
+file ReVPN/build-armhf/ReVPN-engine    # must say: statically linked
 ```
 
-**Verified on this unit (2026-11-29):** 859 KB stripped static ARMv7 binary;
-runs on the dongle; in client mode with `--workers 1` it idles at **VmRSS
-≈ 440 KB, 1 thread**, and brings up `tun0` (10.13.0.x/16, MTU 1380) via the
-`/dev/tun` fallback. `busybox` was already staged at `/data/local/tmp/busybox`.
+It is about 950 KB stripped. The RAM figures measured on the modem on 2026-11-29
+(VmRSS ≈ 440 KB) were for the 1.x engine; 2.x hasn't been measured there yet.
 
-**Crypto choice (size vs security):**
-
-- Default (`-DMESHVPN_SODIUM=OFF`) uses an **XOR placeholder** — *not real
-  encryption*. Smallest binary, fine only for a trusted/throwaway link.
-- `-DMESHVPN_SODIUM=ON` gives real ChaCha20-Poly1305 but needs an `armhf`
-  libsodium available to the cross toolchain and adds to the footprint. Prefer
-  this for anything real. See [§6](#6-low-footprint-tuning-cheat-sheet).
+Encryption is always on. ReVPN 2.x has no build without libsodium.
 
 ### 3.3 Push to the dongle
 
 ```sh
-adb push build-armhf/ReVPN-engine /data/local/tmp/ReVPN-engine
+adb push ReVPN/build-armhf/ReVPN-engine /data/local/tmp/ReVPN-engine
 adb shell 'chmod 755 /data/local/tmp/ReVPN-engine'
 ```
 
@@ -376,8 +351,8 @@ adb shell 'chmod 755 /data/local/tmp/ReVPN-engine'
 ### 3.4 What `-DREVPN_LOWMEM` changes
 
 Stock ReVPN is tuned for workstations/servers and allocates buffers that would
-eat most of this dongle's RAM. `-DREVPN_LOWMEM` is a source patch (applied to
-`engine/meshvpn.cpp` in this project) that shrinks them with no change to the
+eat most of this dongle's RAM. `-DREVPN_LOWMEM` is a
+build option in `engine/meshvpn.cpp` that shrinks them with no change to the
 wire protocol or features. The flag only takes effect when you build with it;
 without it the engine is byte-for-byte the upstream behavior.
 
@@ -391,12 +366,9 @@ without it the engine is byte-for-byte the upstream behavior.
 Each knob is independently overridable, e.g. `-DREVPN_LOWMEM -DREVPN_BATCH=16`
 if you want a larger batch. Combined with `--workers 1` at runtime, the engine's
 own buffers drop from multiple megabytes per worker to well under 200 KB total.
-The TUN MTU (`--mtu 1380`) bounds packet size, so the smaller `RX_SLOT` cannot
+The TUN MTU (`--mtu 1340`) bounds packet size, so the smaller `RX_SLOT` cannot
 truncate real traffic.
 
-> These edits live in this project's working copy of ReVPN. If you re-clone
-> upstream, re-apply them (or build from the copy under this repo). They are
-> deliberately small and `#ifdef`-guarded so they can be upstreamed cleanly.
 
 ---
 
@@ -412,16 +384,16 @@ not a public relay.
 | `--server`      | Only if you also have a public reachable endpoint; CGNAT usually rules it out. |
 | `--stress`      | Benchmarking only.                                                     |
 
-Core flags we use: `--port`, `--connect <ip:port>`, `--vpn-ip`, `--subnet`,
-`--mtu`, `--encrypt/--no-encrypt`, `--relay-only`, `--workers`, `--node-id`.
+Core flags we use: `--port`, `--server <ip:port>`, `--vpn-ip`, `--subnet`,
+`--mtu`, `--server-key`, `--key-file`, `--comm relay|p2p`. Encryption is always on.
 
 Example (as **root** on the dongle):
 
 ```sh
 /data/local/tmp/ReVPN-engine --mode client \
-  --connect 203.0.113.10:9000 \
-  --vpn-ip 10.13.0.2 --subnet 10.13.0.0/24 \
-  --mtu 1380 --workers 1
+  --server 203.0.113.10:9000 --server-key <server public key> \
+  --key-file /data/local/tmp/revpn/identity.key \
+  --vpn-ip 10.13.0.2 --subnet 16 --mtu 1340
 ```
 
 ---
@@ -441,7 +413,7 @@ this script.
 BB=/data/local/tmp/busybox
 BIN=/data/local/tmp/ReVPN-engine
 DIR=/data/local/tmp/revpn
-CONF=$DIR/revpn.conf          # KEY=VALUE lines: CONNECT, VPN_IP, PORT, MTU, ENCRYPT
+CONF=$DIR/revpn.conf          # KEY=VALUE lines: SERVER, SERVER_KEY, VPN_IP, MTU
 PID=$DIR/revpn.pid
 LOG=$DIR/revpn.log
 $BB mkdir -p "$DIR"
@@ -449,9 +421,8 @@ $BB mkdir -p "$DIR"
 start() {
   [ -f "$PID" ] && $BB kill -0 "$($BB cat "$PID")" 2>/dev/null && { echo "already running"; return; }
   . "$CONF" 2>/dev/null
-  set -- --mode client --connect "$CONNECT" --vpn-ip "$VPN_IP" \
-         --mtu "${MTU:-1380}" --workers 1
-  [ "$ENCRYPT" = "false" ] && set -- "$@" --no-encrypt
+  set -- --mode client --server "$SERVER" --server-key "$SERVER_KEY" \
+         --vpn-ip "$VPN_IP" --mtu "${MTU:-1340}" --key-file "$DIR/identity.key"
   $BB setsid "$BIN" "$@" >"$LOG" 2>&1 &
   echo $! > "$PID"
   echo "started pid $(cat "$PID")"
@@ -489,8 +460,8 @@ adb shell 'chmod 755 /data/local/tmp/revpn-ctl.sh'
 | `-march=native`      | **OFF**                          | Must match generic ARMv7, not the build host   |
 | LTO                  | ON                               | Smaller + faster at no runtime cost            |
 | Worker threads       | `--workers 1`                   | Fewer stacks/buffers; link is the bottleneck   |
-| Crypto               | libsodium for real use           | XOR is a placeholder only; choose consciously  |
-| MTU                  | `--mtu 1380` (default)          | Avoids fragmentation over the LTE path         |
+| Crypto               | libsodium, always on             | ReVPN 2.x has no unencrypted build             |
+| MTU                  | `--mtu 1340` (default)          | Avoids fragmentation over the LTE path         |
 | Location             | `/data/local/tmp` (`/data`)     | `/system` is read-only; `/data` has 1.5 GB     |
 | Static C++ runtime   | `-static-libstdc++ -static-libgcc` | Avoid depending on the dongle's old libs    |
 | Logging              | rotate/trim `revpn.log`         | Don't let the log grow on a tiny disk          |
@@ -534,7 +505,7 @@ What the page shows / does:
 
 - **Status badge** — RUNNING/STOPPED, PID, polled from `/cgi-bin/status`.
 - **Start / Stop / Restart** buttons.
-- **Config form** — server `--connect`, `--vpn-ip`, `--mtu`, encryption on/off;
+- **Config form** — server, server public key, `--vpn-ip`, `--mtu`;
   POSTs to `/cgi-bin/save`, which rewrites `revpn.conf`.
 - **Live log tail** — last lines of `revpn.log` (parsed peer/stat lines from the
   engine's status output), refreshed on an interval.
@@ -593,17 +564,11 @@ use.
 .
 ├── README.md                 # this file
 ├── toolchain-armhf.cmake     # cross-compile toolchain for the dongle
-├── revpn-lowmem.patch        # source edits to meshvpn.cpp (the -DREVPN_LOWMEM knobs)
+├── build-engine.sh           # cross-builds libsodium + the ReVPN 2.x engine
 ├── revpn-ctl.sh              # process supervisor (runs on the dongle)
 ├── deploy.sh                 # push manager + supervisor to the dongle
 └── revpn-web/                # busybox-httpd management page + CGI
     ├── www/index.html
     ├── httpd.conf
     └── cgi-bin/{status,start,stop,restart,log,config,save}
-```
-
-Apply the source patch to a fresh ReVPN clone with:
-
-```sh
-cd ReVPN && git apply /path/to/revpn-lowmem.patch
 ```
