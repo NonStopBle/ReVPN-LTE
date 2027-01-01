@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 DEST=${1:-/opt/revpn}
 ENG=ReVPN/build-host/ReVPN-engine
-[ -x "$ENG" ] || { echo "build the host engine first: $ENG"; exit 1; }
+[ -x "$ENG" ] || { echo "build the host engine first: ./build-engine.sh host"; exit 1; }
 [ -x revpn-tg/bin/revpn-seal-x86_64 ] || ./revpn-tg/build.sh
 
 sudo install -d -m 755 "$DEST"; sudo install -d -m 700 "$DEST/revpn"
@@ -31,7 +31,7 @@ if ! sudo test -f "$C"; then
   read -rsp "Shared passphrase (>= 8 chars): " PASS; echo
   [ ${#PASS} -ge 8 ] || { echo "passphrase too short"; exit 1; }
   ID=$(printf %s "$ID" | tr -cd 'A-Za-z0-9_-' | cut -c1-32)
-  printf 'MODE="decentralized"\nPEER_ID="%s"\nVPN_IP="%s"\nDPORT="51001"\nMTU="1380"\nENCRYPT="true"\nTG_ENABLE="true"\nTG_POLL="60"\n' \
+  printf 'MODE="decentralized"\nPEER_ID="%s"\nVPN_IP="%s"\nDPORT="51001"\nMTU="1340"\nTG_ENABLE="true"\nTG_POLL="60"\n' \
     "$ID" "$VIP" | sudo tee "$C" >/dev/null
   printf 'TG_BOT="%s"\nTG_CHAT="%s"\n' "$(printf %s "$BOT" | tr -cd 'A-Za-z0-9:_-')" \
     "$(printf %s "$CHAT" | tr -cd 'A-Za-z0-9@_-')" | sudo tee "$DEST/revpn/tg.secret" >/dev/null

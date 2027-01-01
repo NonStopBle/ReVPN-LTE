@@ -1,6 +1,6 @@
 #!/data/local/tmp/busybox sh
 # ReVPN supervisor — the modem AND a Linux PC peer. Run as root (TUN needs it).
-#   revpn-ctl.sh {enable|disable|status|log|kick|tg-sync|tg-test}
+#   revpn-ctl.sh {enable|disable|status|log|kick|pubkey|tg-sync|tg-test}
 # MODE=client         : --mode client via SERVER (relay / p2p)
 # MODE=decentralized  : no server; peer tokens come from Telegram (revpn-tg.sh)
 #                       and/or peers.manual, our own token is published back.
@@ -17,7 +17,8 @@ if [ -x "$H/busybox" ]; then BB="$H/busybox"; SH="$BB sh"; else BB=""; SH=sh; fi
 BIN=$H/ReVPN-engine
 TGA=$H/revpn-tg.sh              # Telegram token-exchange agent
 DIR=$H/revpn
-CONF=$DIR/revpn.conf            # KEY="VALUE": MODE, SERVER, COMM, VPN_IP, MTU, ENCRYPT, PEER_ID, ...
+CONF=$DIR/revpn.conf            # KEY="VALUE": MODE, SERVER, SERVER_KEY, COMM, VPN_IP, MTU, PEER_ID, ...
+KEY=$DIR/identity.key          # this device's private key (0600) — never share it
 PEERS=$DIR/peers                # "id token" — from Telegram (revpn-tg.sh)
 MANUAL=$DIR/peers.manual        # one token per line — pasted by hand
 MYTOK=$DIR/my.token             # our own decentralized token, parsed from the log
@@ -36,7 +37,7 @@ sup_running() { [ -f "$SPID" ] && alive "$($BB cat "$SPID" 2>/dev/null)"; }
 # Load config into shell vars with safe defaults. p2p is the default comm mode.
 load_conf() {
   MODE="client"; PEER_ID=""; DPORT="51001"; TG_ENABLE="false"
-  SERVER=""; COMM="p2p"; VPN_IP="10.13.0.2"; MTU="1380"; ENCRYPT="true"
+  SERVER=""; COMM="p2p"; VPN_IP="10.13.0.2"; MTU="1340"; SERVER_KEY=""
   BRIDGE="false"; LAN_IF="bridge1"; LAN_NET="192.168.100.0/24"; VPN_NET="10.13.0.0/16"
   [ -f "$CONF" ] && . "$CONF"
   case "$COMM" in relay|p2p) ;; *) COMM="p2p" ;; esac
@@ -44,26 +45,31 @@ load_conf() {
 }
 
 # All known peer tokens (Telegram + manual), one per line, deduplicated.
+# Only ReVPN 2.x tokens (payload "2,..." = base64 "Mi[wxyz]"): the engine exits
+# on a 1.x token, so one peer that wasn't updated would take the node down.
 peer_tokens() {
   { [ -f "$PEERS" ] && $BB awk '{print $2}' "$PEERS"
-    [ -f "$MANUAL" ] && $BB grep -v '^#' "$MANUAL"; } 2>/dev/null | $BB grep . | $BB sort -u
+    [ -f "$MANUAL" ] && $BB grep -v '^#' "$MANUAL"; } 2>/dev/null | $BB grep '^Mi[wxyz]' | $BB sort -u
 }
 
-# Build the engine argv from saved config.
+# This device's public key, for the server's --add-client. Creates the private
+# key on first use.
+pubkey() { ( umask 077; "$BIN" --mode pubkey --key-file "$KEY" 2>/dev/null ); }
+
+# Build the engine argv from saved config. On failure WHY says what's missing.
 engine_args() {
   load_conf
   if [ "$MODE" = decentralized ]; then
-    [ -n "$PEER_ID" ] || return 1
-    set -- --mode decentralized --id "$PEER_ID" --vpn-ip "$VPN_IP" --port "$DPORT" --mtu "$MTU"
-    [ "$ENCRYPT" = "false" ] && set -- "$@" --no-encrypt
+    [ -n "$PEER_ID" ] || { WHY="no Peer ID configured"; return 1; }
+    set -- --mode decentralized --id "$PEER_ID" --vpn-ip "$VPN_IP" --port "$DPORT" --mtu "$MTU" --key-file "$KEY"
     for t in $(peer_tokens); do set -- "$@" --peer-token "$t"; done
     ARGS="$*"
     return 0
   fi
-  [ -n "$SERVER" ] || return 1
-  set -- --mode client --server "$SERVER" --comm "$COMM" \
-         --vpn-ip "$VPN_IP" --mtu "$MTU" --workers 1
-  [ "$ENCRYPT" = "false" ] && set -- "$@" --no-encrypt
+  [ -n "$SERVER" ] || { WHY="no SERVER configured"; return 1; }
+  [ -n "$SERVER_KEY" ] || { WHY="no SERVER KEY configured (ReVPN 2.x needs the server's public key)"; return 1; }
+  set -- --mode client --server "$SERVER" --server-key "$SERVER_KEY" --comm "$COMM" \
+         --vpn-ip "$VPN_IP" --mtu "$MTU" --key-file "$KEY"
   ARGS="$*"
   return 0
 }
@@ -103,7 +109,7 @@ trim_log() {
 # the most recent "[ctl] ... starting" marker.
 grab_token() {
   i=0; while [ $i -lt "${1:-20}" ]; do
-    t=$($BB awk '/\[ctl\].*starting:/ {t=""} /^  [A-Za-z0-9+\/]+=*$/ && length($1) > 24 {t=$1} END {print t}' "$LOG" 2>/dev/null)
+    t=$($BB awk '/\[ctl\].*starting:/ {t=""} /^  Mi[wxyz][A-Za-z0-9+\/]+=*$/ {t=$1} END {print t}' "$LOG" 2>/dev/null)
     if [ -n "$t" ]; then
       [ "$t" = "$($BB cat "$MYTOK" 2>/dev/null)" ] || { printf '%s\n' "$t" > "$MYTOK"; : > "$DIR/tg.kick"; }
       return 0
@@ -131,7 +137,7 @@ run_supervisor() {
   tg_start                    # Telegram agent idles unless decentralized+TG on
   while [ -f "$WANT" ]; do
     if ! engine_args; then
-      echo "[ctl] no SERVER configured — waiting" >> "$LOG"; $BB sleep "$BACKOFF"; continue
+      echo "[ctl] WARN $WHY — waiting" >> "$LOG"; trim_log; $BB sleep "$BACKOFF"; continue
     fi
     [ -x "$BIN" ] || { echo "[ctl] $BIN missing" >> "$LOG"; $BB sleep "$BACKOFF"; continue; }
     trim_log
@@ -212,6 +218,7 @@ case "$1" in
   status)          status ;;
   log)             log ;;
   run-supervisor)  run_supervisor ;;   # internal: invoked by enable
+  pubkey)          pubkey ;;
   tg-sync)         [ -f "$TGA" ] && $SH "$TGA" once ;;
   tg-test)         [ -f "$TGA" ] && $SH "$TGA" test ;;
   kick)            alive "$($BB cat "$EPID" 2>/dev/null)" && $BB kill "$($BB cat "$EPID")"; echo restarting engine ;;
@@ -219,5 +226,5 @@ case "$1" in
   start)           enable ;;
   stop)            disable ;;
   restart)         disable; enable ;;
-  *) echo "usage: $0 {enable|disable|status|log}" ;;
+  *) echo "usage: $0 {enable|disable|status|log|pubkey}" ;;
 esac

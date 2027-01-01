@@ -9,6 +9,11 @@ len=${CONTENT_LENGTH:-0}; body=""
 [ "$len" -gt 0 ] 2>/dev/null && [ "$len" -lt 16384 ] && body=$($BB dd bs=1 count="$len" 2>/dev/null)
 urldecode(){ printf '%b' "$($BB printf '%s' "$1" | $BB sed 's/+/ /g; s/%/\\x/g')"; }
 raw=$(urldecode "$($BB printf '%s' "$body" | $BB tr '&' '\n' | $BB grep '^TOKENS=' | $BB cut -d= -f2-)")
-echo "$raw" | $BB tr -d '\r ' | $BB grep -E '^[A-Za-z0-9+/]{24,}=*$' | $BB sort -u > "$DIR/peers.manual"
+echo "$raw" | $BB tr -d '\r ' | $BB grep -E '^[A-Za-z0-9+/]{24,}=*$' > "$DIR/peers.in"
+# ReVPN 1.x tokens don't start with "2," (base64 Mi[wxyz]) and can't be used
+old=$($BB grep -vc '^Mi[wxyz]' "$DIR/peers.in")
+$BB grep '^Mi[wxyz]' "$DIR/peers.in" | $BB sort -u > "$DIR/peers.manual"
+$BB rm -f "$DIR/peers.in"
 echo "saved $($BB wc -l < "$DIR/peers.manual") manual token(s)"
+[ "$old" -gt 0 ] && echo "ignored $old from ReVPN 1.x — update those peers"
 /data/local/tmp/revpn-ctl.sh kick

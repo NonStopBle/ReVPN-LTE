@@ -43,6 +43,10 @@ forwarding on the SIM side.
 
 ---
 
+> **ReVPN 2.x only.** This version uses ReVPN's new encrypted protocol. It can't
+> talk to ReVPN 1.x, so update the server, the modem and every other device
+> together. See [Updating from 1.x](#updating-from-revpn-1x).
+
 ## Quick start (TL;DR)
 
 ```sh
@@ -112,7 +116,7 @@ use `203.0.113.10` in the examples below; replace it with yours.
 
 ```sh
 sudo apt update
-sudo apt install -y git cmake g++ make
+sudo apt install -y git cmake g++ make libsodium-dev
 ```
 
 ### 2.3 Download and build ReVPN
@@ -166,6 +170,15 @@ sudo ./ReVPN.sh --server --port 9000
 You should see it start up and wait for clients. Leave it running and open a
 second terminal for the next steps.
 
+Get the **server's public key**. You'll type it into the modem in Step 7:
+
+```sh
+./ReVPN.sh --show-key
+```
+
+The server only lets in devices you approve, so nothing can connect yet. You
+approve the modem in Step 7 and other computers in Step 8.
+
 > No flags handy? Run `./ReVPN.sh` with no arguments for a full-screen menu.
 > Pick **Server** and fill in the port.
 
@@ -182,7 +195,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=$PWD/build/ReVPN-engine --mode server --bind 0.0.0.0:9000
+ExecStart=$PWD/build/ReVPN-engine --mode server --bind 0.0.0.0:9000 --key-file $PWD/config/identity.key --authorized $PWD/config/authorized_keys
 Restart=always
 RestartSec=3
 
@@ -219,7 +232,7 @@ cd ReVPN-LTE
 you know:
 
 ```sh
-sudo apt install -y adb g++-arm-linux-gnueabihf cmake git python3 cpio gzip usbutils
+sudo apt install -y adb g++-arm-linux-gnueabihf cmake git python3 cpio gzip usbutils curl make
 ```
 
 | Tool | Used for |
@@ -362,7 +375,7 @@ What you'll see, step by step:
 | **1/5 Tools** | Installs missing PC packages and `edl` | Type your sudo password if asked |
 | **2/5 Find modem** | Waits up to 2 min for the modem over adb or EDL | **Plug the modem in** now |
 | **3/5 Root** | If not root: EDL → backup → patch → flash → reboot | If prompted, **short D+ to GND** (Step 5.1 Way B) and press ENTER |
-| **4/5 Build** | Clones ReVPN, applies `revpn-lowmem.patch`, builds a ~850 KB **static ARM** engine | Wait 1–3 min |
+| **4/5 Build** | Builds libsodium and a ~950 KB **static ARM** ReVPN engine (`build-engine.sh`) | Wait 1–3 min |
 | **5/5 Deploy** | Pushes the engine, supervisor, Telegram agent and web dashboard to `/data/local/tmp`, then starts the dashboard on port **8080** | Nothing |
 
 It ends with:
@@ -372,11 +385,10 @@ Install complete!
   Open  http://192.168.100.1:8080   login: admin / admin
 ```
 
-> **What's `revpn-lowmem.patch`?** The modem has only ~390 MB of RAM. Stock
-> ReVPN asks for ~128 MB of socket buffers per worker, which is fine on a PC but
-> too much here. The patch shrinks the buffers (for example 4 MB → 72 KB per
-> worker) without changing the protocol. It also makes ReVPN find the modem's
-> TUN device at `/dev/tun`. On the modem, the engine idles at about **440 KB RAM**.
+> **Low-RAM build.** The modem has only ~390 MB of RAM, so `build-engine.sh`
+> builds ReVPN with `-DREVPN_LOWMEM`, which shrinks its buffers without changing
+> the protocol.
+
 
 ---
 
@@ -392,14 +404,24 @@ Install complete!
 |---|---|---|
 | **Mode** | `client` (uses your server from Step 2) or `decentralized` (no server) | `client` |
 | **Server** | Your server's `IP:port` from Step 2 | `203.0.113.10:9000` |
+| **Server public key** | What `./ReVPN.sh --show-key` prints on the server (44 characters) | `oJT+NX...WA0=` |
 | **Comm** | `p2p` = direct when possible (recommended). `relay` = always through the server (for very strict networks) | `p2p` |
 | **VPN IP** | This modem's address on the VPN. **Must be different on every device** | `10.13.0.2` |
-| **MTU** | Keep the default | `1380` |
-| **Encrypt** | Leave on | on |
-| **LAN bridge** | On = remote VPN peers can also reach devices on the modem's Wi-Fi (192.168.100.x) | optional |
+| **MTU** | Keep the default | `1340` |
+| **LAN bridge** | Leave off. It is meant to let VPN peers reach devices on the modem's Wi-Fi, but the ReVPN engine only delivers traffic addressed to the modem itself | off |
 
-5. Press **Save**, then **Enable**.
-6. The status badge turns **RUNNING** and the log shows the engine connecting
+5. Press **Save**.
+6. **Approve the modem on the server.** Copy **This modem's public key** from
+   the dashboard, then on the server, in the ReVPN folder:
+
+   ```sh
+   ./ReVPN.sh --add-client <modem key> 10.13.0.2 modem
+   ```
+
+   The VPN IP must match the one you entered in the dashboard. In
+   decentralized mode there is no server, so skip this step.
+7. Press **Enable**.
+8. The status badge turns **RUNNING** and the log shows the engine connecting
    to the server.
 
 **Enable** turns on a supervisor on the modem. It restarts ReVPN whenever it
@@ -415,8 +437,20 @@ On each other machine that should join (home PC, laptop, Pi):
 ```sh
 git clone https://github.com/NonStopBle/ReVPN
 cd ReVPN
-./build.sh
-sudo ./ReVPN.sh --client --connect 203.0.113.10:9000 --vpn-ip 10.13.0.3
+./build.sh                     # needs: sudo apt install libsodium-dev
+./ReVPN.sh --show-key          # this computer's public key
+```
+
+On the **server**, approve it:
+
+```sh
+./ReVPN.sh --add-client <computer key> 10.13.0.3 laptop
+```
+
+Then connect from the computer:
+
+```sh
+sudo ./ReVPN.sh --client --connect 203.0.113.10:9000 --server-key <server key> --vpn-ip 10.13.0.3
 ```
 
 Give each device its **own** VPN IP: `10.13.0.3`, `10.13.0.4`, ...
@@ -452,6 +486,22 @@ link is **p2p** or **relay**.
 - **Update the manager / scripts:** `git pull && ./deploy.sh`
 - **Update the ReVPN engine:** `cd ReVPN && git pull && cd .. && ./install.sh --no-root`
 
+### Updating from ReVPN 1.x
+
+1. Update the server to ReVPN 2.x first.
+2. `git pull`, then update or delete the old `ReVPN/` folder. `build-engine.sh`
+   stops with instructions if it is still 1.x.
+3. `./install.sh --no-root` installs the new engine and dashboard. Don't run only
+   `deploy.sh`: the new scripts need the new engine.
+4. In the dashboard, fill in **Server public key**, set **MTU** to `1340`, Save.
+5. Approve the modem on the server (Step 7), then press Enable.
+
+In decentralized mode, every peer needs 2.x and a new token. Old tokens are
+ignored. Peers that use Telegram publish their new token by themselves.
+
+The modem's private key is `/data/local/tmp/revpn/identity.key`. Never copy or
+share it. If you delete it, the modem gets a new key that you must approve again.
+
 ---
 
 ## Troubleshooting
@@ -466,8 +516,10 @@ link is **p2p** or **relay**.
 | `open /dev/tun: Permission denied` | Engine not running as root. See Step 5 |
 | Status stays STOPPED / "server unreachable" | Check that UDP 9000 is open on the VPS **and** in the provider panel (Step 2.4) |
 | Peers show **relay**, never p2p | Normal behind strict carrier CGNAT. It works, just via the server. A log line `One-way direct` means half the traffic still goes direct |
+| Log shows `Server:WAIT` and it never connects | The server doesn't answer devices it doesn't know. Check that the modem's key is approved with the **same VPN IP**, and that the server key is right |
+| Worked before, `Server:WAIT` after a reboot | The modem's clock went backwards, and the server refuses older handshakes. It connects once the network sets the time. Check with `adb shell date` |
 | Log says `Server silent on UDP 9000 -> trying UDP 443` | The network blocks port 9000. Add the 443 redirect on the server (Step 2.4) |
-| Modem reboots or the engine gets killed | Low RAM. Keep Workers = 1 and MTU = 1380 |
+| Modem reboots or the engine gets killed | Low RAM. Keep MTU = 1340 |
 
 ---
 
@@ -495,7 +547,7 @@ ReVPN-LTE/
 ├── deploy.sh               push manager + scripts to the modem
 ├── revpn-ctl.sh            supervisor on the modem (enable/disable/status/log)
 ├── revpn-autostart.sh      boot-time starter
-├── revpn-lowmem.patch      low-RAM + /dev/tun patch for ReVPN
+├── build-engine.sh         cross-builds libsodium + the ReVPN engine
 ├── toolchain-armhf.cmake   cross-compile settings
 ├── revpn-web/              web dashboard (busybox httpd + CGI)
 ├── revpn-tg/               Telegram token exchange (decentralized mode)

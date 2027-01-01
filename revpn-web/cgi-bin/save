@@ -1,6 +1,6 @@
 #!/data/local/tmp/busybox sh
 # CGI: write /data/local/tmp/revpn/revpn.conf from the POSTed form.
-# Accepts x-www-form-urlencoded body with keys SERVER, COMM, VPN_IP, MTU, ENCRYPT.
+# Accepts x-www-form-urlencoded body with keys SERVER, SERVER_KEY, COMM, VPN_IP, MTU, ...
 # Values are URL-decoded then hard-filtered to a safe charset, because the
 # supervisor sources this file as shell — never trust the browser here.
 BB=/data/local/tmp/busybox
@@ -27,10 +27,10 @@ clean() {                           # keep only safe chars: host:port, ip, digit
 }
 
 SERVER=$(clean "$(urldecode "$(field SERVER)")")
+SERVER_KEY=$(urldecode "$(field SERVER_KEY)" | $BB tr -cd 'A-Za-z0-9+/=')   # base64
 COMM=$(clean   "$(urldecode "$(field COMM)")")
 VPN_IP=$(clean "$(urldecode "$(field VPN_IP)")")
 MTU=$(clean    "$(urldecode "$(field MTU)")")
-ENCRYPT=$(urldecode "$(field ENCRYPT)")
 BRIDGE=$(urldecode "$(field BRIDGE)")
 LAN_IF=$(clean  "$(urldecode "$(field LAN_IF)")")
 LAN_NET=$(clean "$(urldecode "$(field LAN_NET)")")
@@ -43,10 +43,9 @@ TG_POLL=$(clean "$(urldecode "$(field TG_POLL)")")
 # ── normalise ────────────────────────────────────────────────────────────────
 case "$COMM" in relay|p2p) ;; *) COMM=p2p ;; esac      # p2p default
 [ -n "$VPN_IP" ] || VPN_IP=10.13.0.2
-case "$MTU" in ''|*[!0-9]*) MTU=1380 ;; esac
+case "$MTU" in ''|*[!0-9]*) MTU=1340 ;; esac
 [ "$MTU" -lt 576 ] 2>/dev/null && MTU=576
 [ "$MTU" -gt 9216 ] 2>/dev/null && MTU=9216
-[ "$ENCRYPT" = "false" ] || ENCRYPT=true
 [ "$BRIDGE" = "true" ] || BRIDGE=false
 [ -n "$LAN_IF" ]  || LAN_IF=bridge1
 [ -n "$LAN_NET" ] || LAN_NET=192.168.100.0/24
@@ -58,13 +57,19 @@ case "$TG_POLL" in ''|*[!0-9]*) TG_POLL=60 ;; esac
 [ "$TG_POLL" -lt 20 ] && TG_POLL=20
 [ "$MODE" = decentralized ] && [ -z "$PEER_ID" ] && { echo "error: decentralized mode needs a Peer ID"; exit 0; }
 
+# a Curve25519 public key is exactly 43 base64 characters and one "="
+if [ -n "$SERVER_KEY" ] && ! printf '%s\n' "$SERVER_KEY" | $BB grep -qE '^[A-Za-z0-9+/]{43}=$'; then
+  echo "error: server key looks wrong (expected 44 characters ending in =)"; exit 0
+fi
+[ "$MODE" = client ] && [ -n "$SERVER" ] && [ -z "$SERVER_KEY" ] && { echo "error: client mode needs the server's public key"; exit 0; }
+
 # ── write (quoted values, safe to source) ────────────────────────────────────
 {
   echo "SERVER=\"$SERVER\""
   echo "COMM=\"$COMM\""
   echo "VPN_IP=\"$VPN_IP\""
   echo "MTU=\"$MTU\""
-  echo "ENCRYPT=\"$ENCRYPT\""
+  echo "SERVER_KEY=\"$SERVER_KEY\""
   echo "BRIDGE=\"$BRIDGE\""
   echo "LAN_IF=\"$LAN_IF\""
   echo "LAN_NET=\"$LAN_NET\""
@@ -75,5 +80,5 @@ case "$TG_POLL" in ''|*[!0-9]*) TG_POLL=60 ;; esac
   echo "TG_POLL=\"$TG_POLL\""
 } > "$CONF"
 
-echo "saved: mode=$MODE id=$PEER_ID telegram=$TG_ENABLE server=$SERVER comm=$COMM vpn-ip=$VPN_IP mtu=$MTU encrypt=$ENCRYPT bridge=$BRIDGE lan=$LAN_NET/$LAN_IF"
+echo "saved: mode=$MODE id=$PEER_ID telegram=$TG_ENABLE server=$SERVER comm=$COMM vpn-ip=$VPN_IP mtu=$MTU bridge=$BRIDGE lan=$LAN_NET/$LAN_IF"
 echo "(re-enable to apply)"

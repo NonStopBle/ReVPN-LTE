@@ -10,7 +10,7 @@
 #   3. If adb is NOT root: backs up the firmware over EDL and flashes the
 #      ro.secure=0 boot patch (get_firmware.sh + patch_firmware.sh --flash).
 #      If the modem refuses `adb reboot edl`, it asks you to short D+ to GND.
-#   4. Clones ReVPN, applies revpn-lowmem.patch, cross-builds a static armhf engine.
+#   4. Cross-builds libsodium and a static armhf ReVPN 2.x engine (build-engine.sh).
 #   5. Pushes the engine + manager (deploy.sh) and starts the web UI on :8080.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -33,7 +33,7 @@ adb_root() { [ "$(adb shell id -u 2>/dev/null | tr -d '\r')" = 0 ]; }
 say "Step 1/5 — checking PC tools"
 need=()
 for t in adb:adb arm-linux-gnueabihf-g++:g++-arm-linux-gnueabihf cmake:cmake git:git \
-         python3:python3 cpio:cpio gzip:gzip lsusb:usbutils; do
+         python3:python3 cpio:cpio gzip:gzip lsusb:usbutils curl:curl make:make; do
   command -v "${t%%:*}" >/dev/null || need+=("${t#*:}")
 done
 if [ ${#need[@]} -gt 0 ]; then
@@ -99,18 +99,7 @@ ok "adb is root (uid 0)"
 
 # ── 4. build ReVPN engine ─────────────────────────────────────────────────────
 say "Step 4/5 — building ReVPN-engine for the modem (armhf, static)"
-[ -d ReVPN ] || git clone https://github.com/NonStopBle/ReVPN
-( cd ReVPN
-  git apply --check ../revpn-lowmem.patch 2>/dev/null && git apply ../revpn-lowmem.patch || true
-  cmake -S engine -B build-armhf \
-    -DCMAKE_TOOLCHAIN_FILE="$HERE/toolchain-armhf.cmake" \
-    -DCMAKE_BUILD_TYPE=MinSizeRel \
-    -DMESHVPN_XDP=OFF -DMESHVPN_SODIUM=OFF -DMESHVPN_NATIVE=OFF -DMESHVPN_LTO=OFF \
-    -DCMAKE_CXX_FLAGS="-DREVPN_LOWMEM -Os -ffunction-sections -fdata-sections -flto" \
-    -DCMAKE_EXE_LINKER_FLAGS="-static -no-pie -static-libstdc++ -static-libgcc -Wl,--gc-sections -flto" >/dev/null
-  cmake --build build-armhf -j"$(nproc)"
-  arm-linux-gnueabihf-strip --strip-all build-armhf/ReVPN-engine )
-file ReVPN/build-armhf/ReVPN-engine | grep -q "statically linked" || die "engine is not static"
+./build-engine.sh >/dev/null
 ok "built $(du -h ReVPN/build-armhf/ReVPN-engine | cut -f1) static engine"
 
 # ── 5. deploy + start web UI ──────────────────────────────────────────────────
@@ -128,7 +117,10 @@ cat <<EOF
 ${c_ok}${c_b}Install complete!${c_0}
   1. Connect your PC/phone to the modem's Wi-Fi (or keep it on USB).
   2. Open  ${c_b}http://192.168.100.1:8080${c_0}   login: admin / admin  (change it!)
-  3. Enter your ReVPN server address (e.g. 203.0.113.10:9000), a VPN IP
-     (10.13.0.2), press Save, then Enable.
+  3. Enter your ReVPN server address (e.g. 203.0.113.10:9000), the server's
+     public key and a VPN IP (10.13.0.2), then press Save.
+  4. Approve the modem on the server (run this in its ReVPN folder):
+       ./ReVPN.sh --add-client $(adb shell $DST/revpn-ctl.sh pubkey | tr -d '\r') 10.13.0.2 modem
+  5. Press Enable.
   No server yet? See README "Start the ReVPN server".
 EOF

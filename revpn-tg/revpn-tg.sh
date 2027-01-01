@@ -86,25 +86,29 @@ jerr() { printf '%s\n' "$1" | $BB sed -n 's/.*"description":"\([^"]*\)".*/\1/p';
 # ── crypto helpers (cache decrypts: Argon2 costs ~0.4 s on the modem) ─────────
 unseal() {   # id sealed -> token on stdout, rc!=0 if it won't open
   hit=$([ -f "$CACHE" ] && $BB awk -v i="$1" -v s="$2" '$1==i && $2==s {print $3; exit}' "$CACHE")
-  [ -n "$hit" ] && { printf '%s\n' "$hit"; return 0; }
-  t=$(printf '%s\n' "$2" | "$SEAL" dec "$PASSF" "$1" 2>/dev/null) || return 1
-  # the token must itself claim the same ID — refuses a mislabeled line
-  tid=$(printf '%s\n' "$t" | $BB base64 -d 2>/dev/null | $BB cut -d, -f1)
-  [ "$tid" = "$1" ] || return 1
+  if [ -n "$hit" ]; then t=$hit; else
+    t=$(printf '%s\n' "$2" | "$SEAL" dec "$PASSF" "$1" 2>/dev/null) || return 1
+  fi
+  # must be a ReVPN 2.x token ("2,id,...") and itself claim the same ID —
+  # refuses peers still on 1.x, and a mislabeled line
+  tid=$(printf '%s\n' "$t" | $BB base64 -d 2>/dev/null | $BB cut -d, -f1,2)
+  [ "$tid" = "2,$1" ] || return 1
+  [ -n "$hit" ] && { printf '%s\n' "$t"; return 0; }
   printf '%s\n' "$1 $2 $t" >> "$CACHE"
   $BB tail -n 64 "$CACHE" > "$CACHE.t" && $BB mv "$CACHE.t" "$CACHE"
   printf '%s\n' "$t"
 }
 seal() { printf '%s\n' "$2" | "$SEAL" enc "$PASSF" "$1"; }
 
-# Comparison key for a peers file: id,ip,port,vpn,node,lan — port dropped for
+# Token payload: 2,id,pub_ip,pub_port,vpn_ip,lan_ip,lan_port,nat_delta,pubkey
+# Comparison key for a peers file: id,ip,port,vpn,lan,pubkey — port dropped for
 # symmetric-NAT peers (see header). Sorted so order doesn't matter.
 keys() {
   [ -f "$1" ] || return 0
   while read -r id tok; do
     [ -n "$tok" ] || continue
     printf '%s\n' "$tok" | $BB base64 -d 2>/dev/null | $BB awk -F, '{
-      p=$3; if ($8 != "" && $8 != "0") p="*"; print $1","$2","p","$4","$5","$6 }'
+      p=$4; if ($8 != "" && $8 != "0") p="*"; print $2","$3","p","$5","$6","$9 }'
     echo
   done < "$1" | $BB grep . | $BB sort
 }
@@ -171,11 +175,11 @@ $keep$PEER_ID $(seal "$PEER_ID" "$my")"
     $BB mv "$PEERS.new" "$PEERS"                  # same peers; keep freshest tokens
   fi
 
-  st="ok peers=$n"; [ $bad -gt 0 ] && st="$st undecryptable=$bad"
+  st="ok peers=$n"; [ $bad -gt 0 ] && st="$st unusable=$bad"
   [ -n "$my" ] || st="$st own-token=pending"
   printf '%s\n' "$($BB date +%s) $st published=$pub changed=$chg" > "$STATUS"
   printf '%s\n' "$st published=$pub changed=$chg"
-  [ $bad -gt 0 ] && echo "($bad line(s) did not decrypt — passphrase differs on that peer?)"
+  [ $bad -gt 0 ] && echo "($bad line(s) not usable — that peer still runs ReVPN 1.x, or its passphrase differs)"
   return 0
 }
 
